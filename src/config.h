@@ -152,7 +152,8 @@ typedef struct {
     int  sample_rate;       /* fixed 16000: the SvxLink network sample rate         */
     int  period_frames;     /* fixed 320 = 20 ms = one Opus frame                   */
     int  buffer_periods;
-    int  capture_pct;       /* sound card capture gain, 0..100 (-1 = leave alone)   */
+    int  capture_pct;       /* sound card input gain, 0..100 (-1 = leave alone): what
+                             * that is on a WM8960 and on a TLV320 is in mixer.h   */
     int  playback_pct;      /* sound card output level, 0..100 (-1 = leave alone)   */
     float preamp_db;        /* software gain on received audio, before the normaliser */
     bool  normalize;        /* bring every received over to the same loudness       */

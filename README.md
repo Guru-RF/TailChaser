@@ -108,7 +108,8 @@ change the transmit level by -8.0 dB: [tx] level_db -8.0 from what it is now
 ```
 
 Set `[tx] level_db` (or the sound card, `[audio] playback_pct`), run it again,
-and it says "that is right". That is the whole alignment.
+and it says "that is right". That is the whole alignment. Both are in the
+admin portal under *Levels*, where a change is on the air at once.
 
 How it can be exact without a calibrated receiver: the SDR listens to the
 carrier in SSB. There an FM signal is a row of tones — the carrier and, one
@@ -230,7 +231,7 @@ the last overs with what the gate made of each, what was transmitted.
 - **one level on the transmitter**: talkgroup audio is levelled like a station
   on the input (`[tx] normalize`), announcements and Morse have their own fixed
   levels — so the only thing left to set per site is the deviation
-  (`[audio] playback_pct`), once;
+  (`[tx] level_db`, and `[audio] playback_pct` for the coarse step), once;
 - a **roger beep** follows every over: "blop" after a station on the input,
   "bleep blop" after one from the talkgroup — so you hear where it came from
   (`[repeater] roger_tones`, `roger_net_tones`);
@@ -261,6 +262,99 @@ audio and its squelch / PTT lines are used.
 
 ## Installing
 
+### The ready-made image
+
+An SD card image for a Raspberry Pi (64-bit: Pi 3, 4, 5, Zero 2 W) on a
+network cable. It is Raspberry Pi OS Lite (Debian 13 "Trixie") with the five
+programs built and installed, and none of them started: what the box is, is
+asked in a browser.
+
+1. Take `tailchaser-<version>-rpi-arm64.img.xz` and its `.sha256`, or build
+   them (below).
+2. Write it to the card, with Raspberry Pi Imager ("Use custom") or by hand:
+
+   ```sh
+   sha256sum -c tailchaser-<version>-rpi-arm64.img.xz.sha256
+   xz -dc tailchaser-<version>-rpi-arm64.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+   ```
+
+3. Card in, network cable in, power on. The first boot asks nothing. It takes
+   a little longer than the later ones, because the filesystem grows to the
+   size of the card.
+4. Open `http://tailchaser.local:8080/admin` (or the address the router gave
+   the box). Log in with `admin` / `admin`, from the local network, and choose
+   a password.
+5. **Set up this box:**
+   - what it is: a simplex node, a repeater, a receive site, a transmit site
+     or an SDR receiver;
+   - its sound card: the WM8960 audio HAT, the module with the TI codec
+     (TLV320AIC32x4), or another card that works by itself (USB); and whether
+     it is the repeater board, whose bypass relays (GPIO 7 and 8) are then
+     switched off at every start;
+   - the settings that have no default: the reflector and the callsign there,
+     the talkgroup, the frequencies, the callsign sent in Morse.
+
+   *Show the whole configuration first* shows the file that would be written,
+   to change anything else in before the start (the GPIO lines, a tone).
+6. *Set up and start.* The program checks the configuration first; what it
+   refuses is not written. Then the program is enabled and started. With a new
+   sound card the box restarts once, which takes about a minute. Log in again
+   with the same password: from here on it is
+   [the admin portal](#the-admin-portal-and-the-api) of that program.
+7. **Set the levels**, under *Levels* on that page: the input level is
+   measured while you talk on the node's frequency for half a minute, the
+   output level is set by hand against a receiver next to you. See
+   [Tuning](#tuning).
+
+Until the setup is done the box runs no radio program at all: it does not
+transmit.
+
+**When the program does not come up** — the wrong sound card, an SA818 that
+does not answer — its pages would be gone with it. So the box watches the
+start: a program that gives up, that is started again three times, or whose
+sound card is not there, is stopped and disabled again, and the setup pages
+come back with what the program said. That takes half a minute or so; two
+minutes is the longest it waits for a program to stay up.
+Start again from there; *Start from the configuration that is on the box
+already* keeps what was filled in.
+
+**Set up again** (the admin portal, *This box*) brings the setup back later:
+for another kind of box or another sound card. It asks for the admin password,
+stops the program, and the node is off the air until the setup is done. The
+configuration files stay on the box.
+
+What the image is, apart from that:
+
+- **Ethernet, with DHCP.** Wi-Fi is switched off (`dtoverlay=disable-wifi` in
+  `/boot/firmware/config.txt`; take the line out for Wi-Fi) and the Bluetooth
+  services are masked.
+- **Nobody can log in** until you add an SSH key on the admin pages: the user
+  is `sysop`, its password is locked, the SSH server is off and takes keys
+  only. The first key switches the server on. `sysop` may use `sudo`.
+- **Tailscale is installed and off**, until a tailnet is joined on the admin
+  pages (with a login link or an auth key).
+- The serial port is free for the SA818 and the Pi's own audio is off, as
+  `bootstrap.sh` does it on a node.
+- The source is in `/opt/tailchaser`, a git checkout. An update is the same as
+  on any node: `cd /opt/tailchaser && sudo git pull && sudo ./bootstrap.sh <role>`.
+- Raspberry Pi Imager's own settings (a host name, a user, a key) still work:
+  cloud-init is as Raspberry Pi OS has it.
+
+Building the image, on a Linux machine:
+
+```sh
+sudo image/build.sh          # image/out/tailchaser-<version>-rpi-arm64.img.xz
+```
+
+It downloads the latest Raspberry Pi OS Lite (checked against its SHA-256),
+builds TailChaser inside it and installs Tailscale from Tailscale's package
+repository. It needs root (loop devices, a chroot) and, on a machine that is
+not arm64, `qemu-user-static` with binfmt_misc. The top of `image/build.sh`
+lists the packages and the settings (`TAILCHASER_HOSTNAME`, `TAILCHASER_WIFI=1`,
+...); `image/customize.sh` is what is done inside the image, with the reasons.
+
+### On a Raspberry Pi OS of your own
+
 On Raspberry Pi OS / Debian Bookworm or Trixie, with a WM8960 Audio HAT and the
 SA818 on `/dev/serial0`:
 
@@ -272,16 +366,15 @@ sudo reboot
 ```
 
 `bootstrap.sh <role> deps-only` builds and installs without touching the
-firmware configuration or enabling anything; `prime-firstboot` arms a
-self-installing image. Other sound cards work too — the mixer is then left
-alone (`playback_pct` / `capture_pct` only apply to a WM8960; set the levels
-with `alsamixer`).
+firmware configuration or enabling anything. Other sound cards work too — the mixer is then left
+alone (`playback_pct` / `capture_pct` apply to a WM8960 and to the TI
+TLV320AIC3204; set the levels of another card with `alsamixer`).
 
 Which hardware, when it is not the WM8960 module:
 
 | | |
 |---|---|
-| `sudo AUDIO=tlv320 ./bootstrap.sh <role>` | the audio module with the TI codec (TLV320AIC32x4): no driver to build, the `audiosense-pi` overlay is put in `config.txt` |
+| `sudo AUDIO=tlv320 ./bootstrap.sh <role>` | the audio module with the TI codec (TLV320AIC3204, on the RF.Guru Pi Zero hotspot HAT): no driver to build. A new box gets TailChaser's own overlay in `config.txt` (`gpio=26=op,dh` and `dtoverlay=tailchaser-audiosense`, from `system/overlays/`): it is the kernel's `audiosense-pi` without the reset line, because kernel 6.18 holds the codec in reset through it (no sound card, I2C error -121). The firmware releases the reset (GPIO 26) instead. A box that already has `dtoverlay=audiosense-pi` keeps it. The codec starts with all its routes off; TailChaser switches them at every start (radio audio in on IN1_L, out on LOL) and sets the two levels |
 | `sudo BOARD=rptr ./bootstrap.sh <role>` | the repeater board: its two bypass relays (GPIO 7 and 8) are switched off at every boot, so audio and PTT go through this box |
 
 On a box that is already set up the installer sees both for itself: the
@@ -294,6 +387,10 @@ does, before TailChaser starts, and runs the site's mixer script
 
 By hand: `make && sudo make install ROLE=simplex` (needs `libasound2-dev
 libopus-dev libgpiod-dev libssl-dev`; libgpiod 1.x and 2.x are both supported).
+
+A node installed this way has no Tailscale and no SSH keys in its admin
+portal: those need root, and the program has none. `sudo make install-system`
+adds them (see [The box itself](#the-box-itself-tailscale-ssh-keys-reboot)).
 
 ### A split repeater
 
@@ -694,7 +791,9 @@ itself — squelch, tone, level, timing — is tested with those.
 | **Configuration** | the node's configuration file in the browser. *Check and save* lets the program itself check it first (the same check as `-t`); what it refuses is not written, and the file before is kept. |
 | **Restart** | at the next quiet moment — that is when a saved configuration takes effect. |
 | **Block receiver / transmitter** | the receiver: nothing it hears is repeated or sent to the talkgroup. The transmitter: it is not keyed, whatever comes in. A block stays, also over a restart, until it is released. |
+| **Levels** | the input level, measured: you talk on the node's frequency for half a minute and the sound card's input gain is set from what was heard. The output level, by hand: the transmit level in dB and the sound card's output, on the air as you change them, and a button for a test transmission. See [Tuning](#tuning). |
 | **API keys** | for other programs and devices. `read` keys see the status, `control` keys can also block. A key is shown once; only its hash is kept. |
+| **Tailscale, SSH keys, This box** | on the ready-made image, or after `sudo make install-system`: see below. |
 
 The API, for a display, a knob on the desk, a script:
 
@@ -723,6 +822,48 @@ front of it. `[status] admin = false` turns portal and API off; the state
 save the configuration the service has to be allowed to write that one file;
 `bootstrap.sh` sets that up.
 
+### The box itself: Tailscale, SSH keys, reboot
+
+On [the ready-made image](#the-ready-made-image) the admin portal has three
+more cards. They are the same before the setup and after it, in every one of
+the five programs.
+
+| | |
+|---|---|
+| **Tailscale** | puts the box on your tailnet, so the status page, the admin portal and SSH are reachable from anywhere without opening a port at the site. *Join with a login link* shows a link (`https://login.tailscale.com/...`): open it on any computer or phone and log in to Tailscale there. The card follows along and then shows the state, the box's name and its address on the tailnet. The link is good for a quarter of an hour; *Cancel* takes it back. *Leave the tailnet* logs out and switches Tailscale off again. |
+| | **With an auth key** instead, for a box you cannot sit next to a browser for: make the key in the Tailscale admin console (Settings → Keys), paste it, *Join with the key*. The key is used once: it is not kept, not logged and never shown again. |
+| | **Tailscale SSH** (a tick box at the join, off by default): `ssh sysop@<name>` works from your tailnet without adding an SSH key on the box. Tailscale checks who it is; who may log in, and as which user, is set in your tailnet's access rules (the `ssh` section). Without the tick box SSH over the tailnet is the ordinary SSH server, with the keys below. |
+| **SSH keys** | who may log in over SSH as the login user (`sysop` on the image). Paste a public key (`ssh-ed25519 AAAA… you@computer`; also ECDSA, and RSA of 3072 bits or more) to add it; keys are listed with their fingerprint and removed with a button. The first key switches the SSH server on. Nothing here ever switches it off. |
+| **This box** | *Reboot* restarts the whole box. *Set up again* brings the first setup back (it asks for the admin password). |
+
+The first password, `admin`, opens none of this: it has to be changed first.
+
+**How it is done.** The programs run as the user `tailchaser`, which may do
+none of the above. One small program does it as root:
+`/usr/local/lib/tailchaser/tailchaser-helper`. A sudo rule
+(`/etc/sudoers.d/tailchaser`) lets `tailchaser` run that one file and nothing
+else, and the helper checks every argument itself: a role is one of the five,
+a key has to be a whole public key, a configuration is checked by the program
+it is for before it is written. The auth key reaches it on its standard
+input, never on a command line. The wait for a login with a link is a
+systemd unit of its own (`tailchaser-tailscale-login`), not the admin
+portal's: the portal stays free and only asks how far it is.
+
+**On a node that was installed with `bootstrap.sh`** the cards are not there
+until you ask for them:
+
+```sh
+sudo make install-system               # SSH keys are for the user who ran sudo
+sudo make install-system SSH_USER=pi   # ...or for this one
+sudo systemctl daemon-reload && sudo systemctl restart tailchaser-<role>
+```
+
+That installs the helper, the sudo rule and `tailchaser-setup`, and lets the
+five units run sudo (a drop-in with `NoNewPrivileges=no`; the rest of their
+sandbox stays). Tailscale itself is not installed by this: see
+[tailscale.com/download](https://tailscale.com/download). Nothing changes on
+a node where you do not run it.
+
 ## Tuning
 
 Three signals put something on the air on request, each in a quiet moment:
@@ -738,12 +879,50 @@ Three signals put something on the air on request, each in a quiet moment:
   `test_level_db`, without the network — for a deviation meter, or for
   `tools/sdrmon.py`, which listens to your repeater and to others on an
   OpenWebRX receiver and compares level and frequency response.
-- **Deviation** is set by `[audio] playback_pct` (the sound card's output
-  level) and the SA818's `volume`. Set it with a deviation meter or by ear
-  against a known-good repeater; `[tx] limit_db` protects against peaks.
-- **Receive level**: with the normaliser on, `capture_pct` only has to keep the
-  loudest station out of clipping and the quietest above the noise of the
-  sound card — around 50 % on a WM8960.
+- **Deviation — the output level** is set by hand, in the admin portal under
+  *Levels*, against a receiver or an SDR next to you (by ear, with a deviation
+  meter, or with `tools/devcal.py`, which says how many dB to change):
+  - **Transmit level** (`[tx] level_db`, 0) is the one to tune with. It is a
+    gain in dB on everything that is transmitted, after the limiter: exact,
+    and the same on every sound card.
+  - **Sound card output** (`[audio] playback_pct`, 77) is the coarse one, for
+    when the transmit level would end up beyond −12 or +6 dB. On a WM8960 it
+    is the "Headphone" level; on a TLV320AIC3204 100 is 0 dB and every step
+    down is 0.5 dB.
+  - A change is on the air at once, without a restart, and it is saved in the
+    configuration. *Test transmission* sends the test tones (it transmits:
+    the page asks first). The SA818's `volume` and `[tx] limit_db` are as
+    before.
+- **Receive level — the input level** is measured, in the admin portal under
+  *Levels*. Transmit on the node's input frequency, FM, without CTCSS or other
+  tones, and talk for half a minute in a normal voice. The box records what
+  comes from the sound card, and sets the sound card's input gain
+  (`[audio] capture_pct`) from it:
+  - speech is brought to **−24 dBFS** (RMS over the parts with a voice in
+    them), and no peak may come above **−9 dBFS**. That leaves room for a
+    station that deviates twice as much, and it is 60 dB above the noise of a
+    16-bit sound card. How loud a station sounds is not set here: that is the
+    normaliser's work (`normalize_target_db`, −20 dBFS), after it.
+  - The page shows what was measured: the speech level, the highest peak,
+    clipping, how many seconds of voice there were, and the gain before and
+    after. Closer than 1.5 dB is left as it is.
+  - A measurement **without a voice is refused** and changes nothing: silence
+    (the squelch stayed closed, no cable), or only noise or a carrier.
+  - After **clipping** the true level is not known. The gain goes down by at
+    least 10 dB and the page asks to measure again.
+  - It does not wait for the squelch: it finds the voice itself. So it also
+    works where the squelch needs a tone, as long as audio comes out of the
+    radio. A tone under the speech does not spoil it.
+  - **Nothing is transmitted meanwhile**, and what is said does not go to the
+    talkgroup: receiver and transmitter are held for those 30 seconds. It
+    does not start while somebody is on the air.
+  - On a WM8960 the gain is the "Capture" level (0.75 dB a step); on a
+    TLV320AIC3204 it is the microphone amplifier, 0 to 33 dB. Another sound
+    card is not set by TailChaser: the page then says how many dB to change
+    with `alsamixer`.
+  - A receiver that gets its signal strength from the noise (`[siglev]`)
+    hears that noise louder or weaker by the same dB after a change: set
+    `noise_open_db` and `noise_full_db` again.
 - **The gate**: run `mode = monitor` for a day and read the status page. The
   detector settings and what they trade off are in
   [docs/DETECTION.md](docs/DETECTION.md); `make tools` builds `vadtest`,
@@ -757,6 +936,10 @@ make NOGPIO=1         # on a desktop: no libgpiod, file audio only
 make NOGPIO=1 check   # everything that needs no hardware (python3 + openssl), ~3 min
 ```
 
+`make NOGPIO=1 tools` also builds `mixertest`: `./mixertest hw:0` says which
+codec the sound card is and what the levels are in dB, `./mixertest hw:0 77 50`
+sets it as a starting TailChaser would.
+
 `make check` runs the real programs with WAV files as squelch openings and a
 recording as the transmitter, against stand-ins for the reflector, the SA818
 and the repeater: the gate and DTMF decoder on generated audio, the normaliser
@@ -765,13 +948,20 @@ a stand-in for the voice service, played in a quiet moment and under a station),
 neighbouring ones, none, noise — and a receiver with nothing but audio), the reflector protocol (certificates,
 encrypted audio, protocol 2 fallback, renewal), the RemoteTrx link, a split
 repeater (receiver + transmitter) and the duplex repeater end to end, and the
-SvxLink migration script. `make interop REFLECTOR_IMAGE=<image>` puts two nodes
-through a real svxreflector in Docker.
+SvxLink migration script, the levels in the admin portal (the input level
+measured on a voice at the right level, a weak one, a clipping one, noise and
+silence; the output level changed on the air), and the first setup of the ready-made image with
+Tailscale and the SSH keys (the real helper, with stand-ins for `systemctl`
+and `tailscale`). `make interop REFLECTOR_IMAGE=<image>` puts two nodes
+through a real svxreflector in Docker. `make systemtest` rehearses the setup
+under systemd in a container (Docker, about five minutes): the real units,
+the real sudo rule, a program that does not come up and one that does.
 
 ## Layout
 
 ```
-src/bin/*.c        five one-line main()s; src/role.c says what each program has
+src/bin/*.c        one-line main()s: the five programs (src/role.c says what
+                   each has) and tailchaser-setup
 src/main.c         start-up, the poll loop
 src/engine.c       the node logic for all roles, the voter
 src/gate.c vad.c dtmf.c      the squelch gate, voice detector, DTMF decoder
@@ -786,13 +976,21 @@ src/monitor.c      listening in: the audio over a websocket
 src/tag.c          the callsign tag under the transmit audio (docs/TAG.md)
 src/sdr_local.inc  an SDR on the USB port: RTL-SDR, HydraSDR RFOne (the FM receiver)
 src/admin.c admin.html   the admin portal and the API
+src/level.c        the input level: what is measured, and what the gain is set for
+src/system.c       the box itself for the admin portal: the call to the root
+                   helper, what the setup asks, the tailchaser-setup program
+system/sudoers     the one sudo rule, for tools/tailchaser-helper
+system/overlays/   the device tree overlay for the TI TLV320AIC3204 audio module
+image/             build.sh, customize.sh: the ready-made SD card image
 config/            one example per program
 systemd/           one unit per program
 tools/             offline test tools, migration scripts, sdrmon.py (web SDR
                    comparison), devcal.py (deviation in Hz from a web SDR),
                    sdrlag.py (how far behind a web SDR is),
                    tailchaser-announce (the spoken announcements),
-                   tagtest (the callsign tag alone, as a WAV)
+                   tailchaser-helper (what the admin portal does as root),
+                   tagtest (the callsign tag alone, as a WAV),
+                   mixertest (the sound card's mixer, as TailChaser sets it)
 docs/              DETECTION.md (how the gate decides), API.md, TAG.md (the
                    callsign tag), the logo
 tests/             the hardware-free test suites

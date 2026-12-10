@@ -173,11 +173,18 @@ muting        = true       # tones inside a spoken over are replaced with silenc
                            #   false = the tones are heard, and no delay.
 
 [audio]
-alsa_device   = plughw:0   # the sound card the radio is on (WM8960 audio HAT)
+alsa_device   = plughw:0   # the sound card the radio is on (the WM8960 audio HAT, or
+                           #   the module with the TI TLV320AIC3204)
 audio_channel = left       # left | right — the codec channel the radio is on
-capture_pct   = 50         # sound card "Capture" level 0..100 — audio from the radio
-                           # As in `amixer set <control> N%`; "keep" = do not touch
-                           # the mixer. Only applied on a WM8960.
+capture_pct   = 50         # sound card input gain 0..100 — audio from the radio.
+                           #   Measured and set in the admin portal (Levels): talk on
+                           #   the input for half a minute, and it is written here.
+                           # WM8960: as `amixer set Headphone|Capture N%`.
+                           # TLV320AIC3204: output 100 = 0 dB, 0.5 dB a step down;
+                           #   input 0..100 = 0..33 dB of microphone gain. The
+                           #   codec's routes are set too: in on IN1_L, out on LOL.
+                           # "keep" = do not touch that level. Another sound card
+                           # is left alone: set it with alsamixer.
 
 # Every station comes in at its own level — its deviation, its microphone, this
 # receiver's sound card. Before the audio goes to the repeater

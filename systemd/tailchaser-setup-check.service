@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS
+# After a setup in the browser: does the program that was chosen come up and
+# stay up? With the wrong sound card, or a radio that does not answer, it
+# stops at once — and its admin pages with it. Then this puts the setup pages
+# back, with what the program said. Only while a setup is waiting for it
+# (/etc/tailchaser/.setup-pending, written by tailchaser-helper).
+[Unit]
+Description=TailChaser — back to the setup pages when the program does not start
+Documentation=https://github.com/Guru-RF/TailChaser
+After=tailchaser-soundcard.service network.target
+ConditionPathExists=/etc/tailchaser/.setup-pending
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+ExecStart=/usr/local/lib/tailchaser/tailchaser-helper --inner setup-check
+
+[Install]
+WantedBy=multi-user.target

@@ -28,12 +28,14 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;colo
 code,pre{font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}pre{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px;overflow:auto;margin:8px 0 0}
 .key{word-break:break-all;color:var(--acc)}.narrow{max-width:380px;margin:40px auto}
 a{color:var(--acc);text-decoration:none}[hidden]{display:none!important}
+.meter{height:8px;background:var(--line);border-radius:4px;margin-top:10px;overflow:hidden}.meter div{height:100%;width:0;background:var(--acc)}
+.num{width:96px}.part{padding:12px 0;border-top:1px solid var(--line)}.part:first-of-type{border-top:0;padding-top:0}
 </style></head><body><main>
 <header><svg class=logo viewBox="0 0 100 100" aria-hidden=true>
 <path d="M25 38a26 26 0 0 1 44-11"/><path d="M72 20v11H61"/><path d="M75 62a26 26 0 0 1-44 11"/><path d="M28 80V69h11"/>
 <path d="M29 50h11l5-7 6 14 5-10 3 3h12" style="stroke-width:5"/></svg>
 <div><h1>Tail<b>Chaser</b><i id=role></i></h1><div class=tag>ADMIN</div></div>
-<div class=right><a href="/">status page</a><button class=sec id=out hidden>Log out</button></div></header>
+<div class=right><a href="/" id=lstat>status page</a><button class=sec id=out hidden>Log out</button></div></header>
 
 <section id=vlogin class="card narrow" hidden>
 <h2>Log in</h2>
@@ -53,6 +55,19 @@ a{color:var(--acc);text-decoration:none}[hidden]{display:none!important}
 </section>
 
 <div id=vmain hidden>
+<section id=vsetup class=card hidden><h2>Set up this box</h2>
+<p class=mut>This box is not set up yet: it runs none of the TailChaser programs and does not transmit. Choose what it is, fill in what has no default, and it starts. Everything else has a default, and can be changed afterwards on this same page.</p>
+<pre id=sfailed class="msg err" hidden></pre>
+<label>What is this box?</label><select id=srole></select><div class=mut id=swhat style="margin-top:4px"></div>
+<div id=ssound><label>Sound card</label><select id=saudio></select>
+<label style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--fg)"><input type=checkbox id=sboard style="width:auto"> The repeater board: its two bypass relays (GPIO 7 and 8) are switched off at every start, so audio and PTT go through this box</label></div>
+<label id=lkeep style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--fg)" hidden><input type=checkbox id=skeep style="width:auto"> Start from the configuration of this program that is on the box already (fields left empty stay as they are there)</label>
+<div id=sfields></div>
+<div class=row><button id=bsetup>Set up and start</button><button class=sec id=bwhole>Show the whole configuration first</button></div>
+<textarea id=sconf spellcheck=false hidden></textarea>
+<div class=msg id=msetup></div></section>
+
+<div id=vrole>
 <section class=card><h2>On the air</h2>
 <div class=sw><div><b>Receiver</b> <span class=pill id=prx>open</span><div class=mut>Blocked: nothing that is received is repeated or sent to the talkgroup.</div></div>
 <button id=brx class=sec>Block</button></div>
@@ -61,6 +76,24 @@ a{color:var(--acc);text-decoration:none}[hidden]{display:none!important}
 <div class=sw><div><b>Restart</b><div class=mut>Stops and starts the program at the next quiet moment — that is when a saved configuration takes effect.</div></div>
 <button id=brestart class=sec>Restart</button></div>
 <div class=msg id=mair></div></section>
+
+<section class=card id=vlev hidden><h2>Levels <span class=mut id=lcard></span></h2>
+<p class="msg ok" id=lhint hidden>The last step of the setup: set the input level here, then the output level.</p>
+<div class=part id=lin><b>Input level</b> <span class=mut id=lcap></span>
+<p class=mut>How loud a station comes out of the receiver into the sound card. <b>Transmit on this node's input frequency, FM, without CTCSS or other tones, and talk for half a minute</b> in a normal voice: count, read something aloud. The box listens, measures, and sets the sound card's input gain so that speech sits at −24 dBFS and no peak comes above −9 dBFS: room for loud stations, far above the noise. Meanwhile nothing is transmitted and nothing goes to the talkgroup. (If the radio only opens with a tone, send the tone: it does not spoil the measurement.)</p>
+<p class=mut>Start the measurement first, then key up. It does not start while somebody is on the air.</p>
+<div class=row><button id=bmeas>Measure the input level</button><button class=sec id=bmstop hidden>Stop</button><span class=mut id=lprog></span></div>
+<div class=meter id=lmeter hidden><div id=lbar></div></div>
+<table id=lres hidden><tbody><tr><th>Speech</th><td id=lspeech></td></tr><tr><th>Highest peak</th><td id=lpeak></td></tr><tr><th>Clipping</th><td id=lclip></td></tr><tr><th>Voice heard</th><td id=lvoice></td></tr><tr><th>Input gain</th><td id=lgain></td></tr></tbody></table>
+<div class=msg id=mlin></div></div>
+<div class=part id=lout><b>Output level</b> <span class=mut>— the deviation of the transmitter</span>
+<p class=mut>Set it against a receiver or an SDR next to you, by ear or with <code>tools/devcal.py</code>, which says how many dB to change. Start a test transmission, change the level, listen: a change is on the air at once, and it is saved.</p>
+<label>Transmit level, dB — [tx] level_db. The one to tune with: exact, and the same on every sound card</label>
+<div class=row><button class=sec id=ldn>−1 dB</button><input class=num id=llev type=number step=0.5 min=-40 max=20><button class=sec id=lup>+1 dB</button><button id=lset>Set</button></div>
+<label>Sound card output, 0–100 — [audio] playback_pct. The coarse one: only when the transmit level ends up beyond −12 or +6 dB</label>
+<div class=row><input class=num id=lplay type=number step=1 min=0 max=100><button class=sec id=lpset>Set</button><span class=mut id=lpdb></span></div>
+<div class=row><button class=danger id=ltest>Test transmission</button><span class=mut><b>This transmits</b>: test tones (1000 Hz, then 700 + 1900 Hz) for some seconds, at the next quiet moment. Only on a frequency you may use.</span></div>
+<div class=msg id=mlout></div></div></section>
 
 <section class=card><h2>Configuration <span class=mut id=cpath></span></h2>
 <textarea id=conf spellcheck=false></textarea>
@@ -75,6 +108,34 @@ a{color:var(--acc);text-decoration:none}[hidden]{display:none!important}
 <select id=kscope style="width:auto"><option value=read>read</option><option value=control>control</option></select><button id=bkey>Make a key</button></div>
 <div class=msg id=mkey></div>
 <pre id=apidoc></pre></section>
+</div>
+
+<div id=vsys hidden>
+<section class=card><h2>Tailscale <span class=pill id=tstate></span></h2>
+<p class=mut>Puts this box on your tailnet, so that these pages (and SSH) can be reached from anywhere without opening a port on the router at the site.</p>
+<div id=tjoined hidden><table><tbody><tr><th>Name</th><td id=tname></td></tr><tr><th>Address</th><td id=tip></td></tr><tr><th>Tailnet</th><td id=tnet></td></tr><tr><th>Tailscale SSH</th><td id=tssh></td></tr></tbody></table>
+<div class=row><button class=sec id=tdown>Leave the tailnet</button></div></div>
+<div id=twait hidden><p><b>Open this link and log in to Tailscale</b>, on any computer or phone. This card follows along and shows the box's address when it is in.</p>
+<p><a id=tlink target=_blank rel=noopener></a></p><pre id=turl></pre>
+<div class=row><button class=sec id=tcancel>Cancel</button><span class=mut>The link is good for a quarter of an hour.</span></div></div>
+<div id=tjoin hidden><label>Name on the tailnet (empty: this box's own name)</label><input id=thost autocomplete=off maxlength=63 placeholder="on0xxx">
+<label style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--fg)"><input type=checkbox id=tsshon style="width:auto"> Tailscale SSH: log in to this box with <code>ssh user@name</code> from your tailnet, without an SSH key here. Who may is set in your tailnet's access rules.</label>
+<div class=row><button id=tlogin>Join with a login link</button><span class=mut>You get a link to open in your browser.</span></div>
+<label>...or with an auth key</label><input id=tkey type=password autocomplete=off placeholder="tskey-auth-…   (Tailscale admin console → Settings → Keys)">
+<div class=row><button class=sec id=tup>Join with the key</button><span class=mut>The key is used once and not kept. Joining takes up to a minute.</span></div></div>
+<div class=msg id=mts></div></section>
+
+<section class=card><h2>SSH keys <span class=mut id=suser></span></h2>
+<p class=mut>Who may log in over SSH. Paste the public key of your computer (the line in <code>~/.ssh/id_ed25519.pub</code>; make one with <code>ssh-keygen -t ed25519</code>).</p>
+<table><thead><tr><th>Key</th><th>Kind</th><th>Fingerprint</th><th></th></tr></thead><tbody id=skeys></tbody></table>
+<div class=row><input class=grow id=skey autocomplete=off placeholder="ssh-ed25519 AAAA… you@computer"><button id=sadd>Add the key</button></div>
+<div class=msg id=mssh></div></section>
+
+<section class=card><h2>This box</h2>
+<div class=sw><div><b>Reboot</b><div class=mut>The whole box restarts. A transmission that is going on is cut off.</div></div><button id=breboot class=sec>Reboot</button></div>
+<div class=sw id=wagain><div><b>Set up again</b><div class=mut>Stops this program and brings the first setup back: another kind of box, another sound card. The node is off the air until the setup is done again. The configuration stays on the box.</div></div><button id=bagain class=danger>Set up again</button></div>
+<div class=msg id=mbox></div></section>
+</div>
 
 <section class=card><h2>Password</h2><button class=sec id=bchange>Change the password</button></section>
 </div>
@@ -94,7 +155,11 @@ async function view(){
   must=s.must_change;$('role').textContent='-'+s.role[0].toUpperCase()+s.role.slice(1);
   document.title='TailChaser-'+s.role[0].toUpperCase()+s.role.slice(1)+' admin';
   show('vlogin',!s.auth);show('vpass',s.auth&&must);show('vmain',s.auth&&!must);show('out',s.auth);
-  if(s.auth&&!must){$('cpath').textContent=s.conf;blocks(s.block);loadConf();loadKeys();apidoc()}
+  show('vsetup',s.setup);show('vrole',!s.setup);show('vsys',s.system);show('wagain',!s.setup);show('lstat',!s.setup);
+  if(s.auth&&!must&&!s.setup){$('cpath').textContent=s.conf;blocks(s.block);loadConf();loadKeys();apidoc()}
+  show('vlev',s.auth&&!must&&!!s.levels);if(s.auth&&!must&&s.levels)loadLev(true);
+  if(s.auth&&!must&&s.setup)loadSetup();
+  if(s.auth&&!must&&s.system)loadSys();
   if(s.auth&&must){$('old').value='admin';$('new1').focus()}}
 function blocks(b){for(const k of ['rx','tx']){const on=b[k];$('p'+k).textContent=on?'BLOCKED':'open';$('p'+k).className='pill'+(on?' bad':'');
   $('b'+k).textContent=on?'Release':'Block';$('b'+k).className=on?'':'sec';$('b'+k).dataset.on=on?1:0}}
@@ -128,5 +193,83 @@ $('breload').onclick=loadConf;
 $('bkey').onclick=async()=>{const r=await call('keys',{label:$('klabel').value.trim(),scope:$('kscope').value});
   if(r.ok){$('klabel').value='';const m=$('mkey');m.className='msg ok';m.textContent='The key — copy it now, it is not shown again:\n';
     const c=document.createElement('code');c.className='key';c.textContent=r.key;m.appendChild(c);loadKeys()}else say('mkey',r.error)};
+// ---- the box itself: Tailscale, SSH keys, reboot, the setup ----
+let tpoll=0;
+function sys(r){const t=r.tailscale,on=t.state=='connected',wait=!on&&!!t.login_url;$('tstate').textContent=t.state;
+  show('tjoined',on);show('twait',wait);show('tjoin',!on&&!wait&&t.installed);$('tssh').textContent=t.ssh?'on':'off';
+  $('tlink').href=t.login_url||'#';$('tlink').textContent=wait?'Log in to Tailscale':'';$('turl').textContent=t.login_url||'';
+  clearTimeout(tpoll);if(wait)tpoll=setTimeout(loadSys,3000);$('tname').textContent=t.name||t.hostname;$('tip').textContent=t.ip;$('tnet').textContent=t.tailnet;
+  const h=r.ssh;$('suser').textContent=h.user?'for the user '+h.user+(h.running?'':' — the SSH server is off; it is switched on with the first key'):'';
+  const tb=$('skeys');tb.textContent='';
+  if(!h.keys.length){const td=tb.insertRow().insertCell();td.colSpan=4;td.className='mut';td.textContent=h.user?'No keys yet: nobody can log in with one.':'No login user is set on this box (SSH_USER in /etc/tailchaser/system.conf).'}
+  for(const k of h.keys){const tr=tb.insertRow();tr.insertCell().textContent=k.comment||'(no name)';tr.insertCell().textContent=k.type.replace('ssh-','').replace('ecdsa-sha2-','ecdsa ')+(k.bits?' '+k.bits:'');
+    const c=document.createElement('code');c.textContent=k.fingerprint;tr.insertCell().appendChild(c);const b=document.createElement('button');b.textContent='Remove';b.className='sec';
+    b.onclick=async()=>{if(!confirm('Remove the key "'+(k.comment||k.fingerprint)+'"? Whoever logs in with it no longer can.'))return;const x=await call('ssh/remove',{fingerprint:k.fingerprint});if(x.ok){say('mssh','');sys(x)}else say('mssh',x.error)};
+    tr.insertCell().appendChild(b)}}
+async function loadSys(){let r;try{r=await call('system')}catch(e){return}if(r.ok)sys(r);else say('mts',r.error)}
+async function busy(b,f){$(b).disabled=true;try{return await f()}finally{$(b).disabled=false}}
+const tform=()=>({hostname:$('thost').value.trim(),ssh:$('tsshon').checked?1:0});
+$('tlogin').onclick=()=>busy('tlogin',async()=>{say('mts','asking Tailscale for a link…',true);const r=await call('tailscale/login',tform());
+  if(r.ok){say('mts','');sys(r)}else say('mts',r.error)});
+$('tup').onclick=()=>busy('tup',async()=>{say('mts','joining…',true);const r=await call('tailscale/up',Object.assign({authkey:$('tkey').value.trim()},tform()));$('tkey').value='';
+  if(r.ok){say('mts','');sys(r)}else say('mts',r.error)});
+$('tcancel').onclick=()=>busy('tcancel',async()=>{const r=await call('tailscale/down',{});if(r.ok){say('mts','');sys(r)}else say('mts',r.error)});
+$('tdown').onclick=()=>busy('tdown',async()=>{if(!confirm('Leave the tailnet? If you are looking at this page over Tailscale, it is gone after this.'))return;
+  const r=await call('tailscale/down',{});if(r.ok){say('mts','');sys(r)}else say('mts',r.error)});
+$('sadd').onclick=()=>busy('sadd',async()=>{const r=await call('ssh/add',{key:$('skey').value.trim()});if(r.ok){$('skey').value='';say('mssh','');sys(r)}else say('mssh',r.error)});
+function comeback(id,text){say(id,text,true);setTimeout(function w(){fetch('/admin/api/session',{cache:'no-store'}).then(r=>r.json()).then(()=>{say(id,'');view()},()=>setTimeout(w,2000))},8000)}
+$('breboot').onclick=async()=>{if(!confirm('Reboot the box now?'))return;const r=await call('reboot',{});if(r.ok)comeback('mbox','Rebooting — the page comes back by itself, in a minute or so.');else say('mbox',r.error)};
+$('bagain').onclick=async()=>{const p=prompt('Set up again: this program stops and the node is off the air until the setup is done.\nThe admin password, to go on:');if(!p)return;
+  const r=await call('setup/again',{pass:p});if(r.ok)comeback('mbox','The setup comes back — log in again, with the same password.');else say('mbox',r.error)};
+/* ---- the levels ---- */
+let lpoll=0;const db=(v,u)=>v.toFixed(0)+' '+(u||'dBFS');
+function lev(r,first){const m=r.m,run=m.state=='measuring';
+  $('lcard').textContent='sound card: '+r.card;show('lin',r.measure);show('lout',r.tx);
+  $('lcap').textContent=r.capture_pct<0?'— input gain: not set by TailChaser':'— input gain '+r.capture_pct+(r.settable?' ('+r.capture_db.toFixed(1)+' dB)':'');
+  show('bmstop',run);$('bmeas').disabled=run;show('lmeter',run);
+  $('lprog').textContent=run?'Talk now… '+Math.max(0,Math.ceil(m.seconds-m.elapsed_ms/1000))+' s left · voice heard '+(m.voiced_ms/1000).toFixed(0)+' s · now '+db(m.now_db):'';
+  $('lbar').style.width=Math.max(0,Math.min(100,(m.now_db+60)*100/60))+'%';
+  const res=['good','too weak','too loud','clipped','no audio','no voice'].includes(m.state),lv=m.state!='no audio'&&m.state!='no voice';
+  show('lres',res);
+  if(res){$('lspeech').textContent=lv&&m.voiced_ms?m.speech_db.toFixed(1)+' dBFS RMS (aim '+db(r.target_db)+')':'–';
+    $('lpeak').textContent=m.peak_db.toFixed(1)+' dBFS (aim: under '+db(r.peak_max_db)+')';$('lclip').textContent=m.clipped?m.clipped+' samples at full scale':'none';
+    $('lvoice').textContent=(m.voiced_ms/1000).toFixed(1)+' s of '+(m.elapsed_ms/1000).toFixed(0)+' s';
+    $('lgain').textContent=m.to_pct>=0?m.from_pct+' → '+m.to_pct+' ('+(m.applied_db>0?'+':'')+m.applied_db.toFixed(1)+' dB)'+(m.saved?', saved':''):'not changed'}
+  say('mlin',m.note,m.state=='good'||m.to_pct>=0&&m.state!='clipped');
+  if(first||document.activeElement!=$('llev'))$('llev').value=r.tx_level_db.toFixed(1);
+  if(first||document.activeElement!=$('lplay'))$('lplay').value=r.playback_pct<0?'':r.playback_pct;
+  $('lplay').disabled=$('lpset').disabled=r.playback_pct<0;
+  $('lpdb').textContent=r.playback_pct<0?'not set by TailChaser (playback_pct = keep)':r.settable?r.playback_db.toFixed(1)+' dB':'this sound card is not set by TailChaser: saved only';
+  clearTimeout(lpoll);if(run)lpoll=setTimeout(loadLev,500)}
+async function loadLev(first){let r;try{r=await call('levels')}catch(e){return}if(r.ok)lev(r,first===true);
+  if(first===true&&location.hash=='#levels'){show('lhint',true);$('vlev').scrollIntoView()}}
+$('bmeas').onclick=()=>busy('bmeas',async()=>{const r=await call('levels/measure',{});if(!r.ok)return say('mlin',r.error);setTimeout(loadLev,300)});
+$('bmstop').onclick=async()=>{await call('levels/cancel',{});setTimeout(loadLev,300)};
+async function lout(o){const r=await call('levels/output',o);if(!r.ok)return say('mlout',r.error);say('mlout','Set, on the air from now, and saved.',true);setTimeout(()=>loadLev(true),300)}
+$('lset').onclick=()=>lout({level_db:$('llev').value});
+$('ldn').onclick=()=>{$('llev').value=(parseFloat($('llev').value||0)-1).toFixed(1);$('lset').onclick()};
+$('lup').onclick=()=>{$('llev').value=(parseFloat($('llev').value||0)+1).toFixed(1);$('lset').onclick()};
+$('lpset').onclick=()=>lout({playback_pct:$('lplay').value});
+$('ltest').onclick=async()=>{if(!confirm('Transmit test tones now? The node keys up for some seconds.'))return;const r=await call('levels/test',{});say('mlout',r.ok?'Test transmission asked for: it starts at the next quiet moment.':r.error,r.ok)};
+let setup=null;
+function srole(){return setup.roles.find(r=>r.role==$('srole').value)}
+function sdraw(){const r=srole();$('swhat').textContent=r.what;show('ssound',r.sound);show('lkeep',r.has_conf);if(!r.has_conf)$('skeep').checked=false;
+  show('sconf',false);$('sconf').value='';const d=$('sfields');d.textContent='';
+  for(const f of r.fields){const l=document.createElement('label');l.textContent=f.label+(f.required?' *':'');d.appendChild(l);let i;
+    if(f.choices){i=document.createElement('select');for(const c of [''].concat(f.choices.split('|'))){const o=document.createElement('option');o.value=c;o.textContent=c||'(as in the file)';i.appendChild(o)}}
+    else{i=document.createElement('input');i.placeholder=f.hint;i.autocomplete='off';if(f.secret)i.type='password'}
+    i.dataset.name=f.name;d.appendChild(i);if(f.choices&&f.hint){const m=document.createElement('div');m.className='mut';m.textContent=f.hint;d.appendChild(m)}}}
+async function loadSetup(){if(setup)return;const r=await call('setup');if(!r.roles)return;setup=r;
+  show('sfailed',!!r.failed);$('sfailed').textContent=r.failed;
+  for(const x of r.roles){const o=document.createElement('option');o.value=x.role;o.textContent=x.title+' (tailchaser-'+x.role+')';$('srole').appendChild(o)}
+  for(const [v,t] of r.audio){const o=document.createElement('option');o.value=v;o.textContent=t;$('saudio').appendChild(o)}
+  $('srole').onchange=sdraw;sdraw()}
+function sform(){const o={role:$('srole').value,audio:$('saudio').value,board:$('sboard').checked?'rptr':'none',keep:$('skeep').checked?1:0};
+  for(const i of $('sfields').querySelectorAll('[data-name]'))o[i.dataset.name]=i.value;return o}
+$('bwhole').onclick=async()=>{const t=await call('setup/preview',sform());if(typeof t=='string'){$('sconf').value=t;show('sconf',true);say('msetup','This is what would be written. Change what you like, then Set up and start.',true)}else say('msetup',t.error)};
+$('bsetup').onclick=()=>busy('bsetup',async()=>{const o=sform();if(!$('sconf').hidden)o.conf=$('sconf').value;say('msetup','checking…',true);const r=await call('setup',o);
+  if(!r.ok)return say('msetup',r.error+(r.said?'\n\n'+r.said.trim():''));
+  say('msetup',(r.reboot?'Done. The box restarts for the sound card — about a minute.':'Done. The program starts — a few seconds.')+' Then log in again, with the same password. Should the program not come up (the sound card, the radio), this setup comes back within a minute or two and says why. When it is up: set the input level, under Levels.',true);
+  setup=null;const t0=Date.now();setTimeout(function w(){fetch('/admin/api/session',{cache:'no-store'}).then(x=>x.json()).then(x=>{if(x.setup&&Date.now()-t0<150000)setTimeout(w,2000);else{location.hash='levels';location.reload()}},()=>setTimeout(w,2000))},3000)});
 view();
 </script></body></html>

@@ -136,6 +136,8 @@ struct engine {
     uint64_t pa_at;
     bool     calltest_due;              /* the Morse of our own call was asked for (SIGRTMIN+1) */
     bool     test_due;                  /* a test transmission was asked for (SIGUSR1) */
+    level_t  level;                     /* the input level is being measured (level.h) */
+    bool     level_on, level_ended;
     uint64_t beep_at;
     uint64_t busy_since;        /* the transmitter has had something to send
                                  * without a pause since then                   */
@@ -289,7 +291,7 @@ static void ptt(engine_t *e, bool on)
     /* A blocked transmitter: the logic goes on as always, the lines stay
      * where they are. */
     e->hw_keyed = on;
-    if (on && e->block_tx) {
+    if (on && (e->block_tx || e->level_on)) {
         if (!e->block_said)
             log_warn("tx: the transmitter is BLOCKED (admin) — not keyed");
         e->block_said = true;
@@ -593,8 +595,49 @@ void engine_test_tx(engine_t *e)
 {
     if (!e->role->tx)
         log_warn("test transmission asked for — this program has no transmitter");
+    else if (e->level_on)
+        log_warn("test transmission asked for — not while the input level is measured");
     else
         e->test_due = true;
+}
+
+bool engine_level_start(engine_t *e, int seconds)
+{
+    if (!e->role->rx || e->role->sdr || e->level_on || !engine_idle(e))
+        return false;
+    level_start(&e->level, e->cfg->audio.sample_rate, e->frame_ms, seconds);
+    e->level_on = true;
+    e->level_ended = false;
+    e->test_due = false;
+    log_info("level: measuring the input level for %d s — receiver and transmitter are held meanwhile",
+             e->level.seconds);
+    return true;
+}
+
+void engine_level_cancel(engine_t *e)
+{
+    if (e->level_on)
+        log_info("level: the measurement was stopped");
+    e->level_on = e->level_ended = false;
+}
+
+bool engine_level_active(const engine_t *e) { return e->level_on; }
+
+bool engine_level_poll(engine_t *e, level_report_t *r)
+{
+    level_report(&e->level, r);
+    if (!e->level_ended)
+        return false;
+    e->level_ended = false;
+    return true;
+}
+
+void engine_set_tx_level(engine_t *e, float level_db)
+{
+    e->tx_level = powf(10.0f, level_db / 20.0f);
+    if (e->tag)     /* the tag stays as far under the speech as it was */
+        tag_set_level(e->tag, 32767.0f * powf(10.0f, (e->cfg->tag.level_db + level_db) / 20.0f));
+    log_info("tx: transmit level %.1f dB from now on ([tx] level_db)", (double)level_db);
 }
 
 /* Start the Morse clip that is waiting: the identification first. */
@@ -1965,6 +2008,11 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
         bool whole = f->n == e->frame;
         if (whole) {
             memcpy(pcm, f->pcm, sizeof(int16_t) * (size_t)f->n);
+            /* the input level: what the sound card gives, before anything of ours */
+            if (e->level_on && !f->tx && e->tx == TX_OFF && level_frame(&e->level, pcm, f->n)) {
+                e->level_on = false;
+                e->level_ended = true;
+            }
             if (e->noise_on)        /* the hiss, as the receiver gives it */
                 noisemeter_process(&e->noise, pcm, f->n);
             if (e->role->sdr && f->sim_cos != 1)

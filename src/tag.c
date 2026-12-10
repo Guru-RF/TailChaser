@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS */
 #include "tag.h"
 
+#include <stdatomic.h>
+
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -20,7 +22,7 @@ struct tag {
     float  *basis;              /* TAG_SYMBOLS x BASIS_LEN: each symbol's chips, filtered */
     float  *carrier;            /* TAG_FRAME: the cosine                                  */
     float  *frame;              /* TAG_FRAME: the frame on the air                         */
-    float   rms;
+    _Atomic float rms;
     int     pos;
     bool    was_keyed;
 
@@ -183,6 +185,8 @@ tag_t *tag_new(float rms)
         t->carrier[n] = (float)cos(2.0 * M_PI * CARRIER_CYCLES * (double)n / TAG_FRAME);
     return t;
 }
+
+void tag_set_level(tag_t *t, float rms) { if (t) atomic_store(&t->rms, rms); }
 
 void tag_free(tag_t *t)
 {

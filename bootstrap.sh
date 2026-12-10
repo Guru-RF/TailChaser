@@ -15,9 +15,6 @@
 #                                              #   UART, then enable the service
 #   sudo ./bootstrap.sh <role> deps-only       # deps + build/install only (no
 #                                              #   firmware, no service enable)
-#   sudo ./bootstrap.sh <role> prime-firstboot # stage /opt/tailchaser + arm a
-#                                              #   one-shot that runs `full` on the
-#                                              #   next boot (self-installing image)
 #
 # On a box that already runs one of TailChaser's predecessors:
 #   sudo ./bootstrap.sh simplex  upgrade       # from svxsimplexd (SVXSimplexRepeater)
@@ -55,7 +52,6 @@ set -u
 ROLE="${1:-}"
 MODE="${2:-full}"
 SERVICE_USER="tailchaser"
-OPT_DIR="/opt/tailchaser"
 CONF_DIR="/etc/tailchaser"
 STATE_DIR="/var/lib/tailchaser"
 
@@ -64,10 +60,10 @@ say()  { printf '\033[38;5;220m%s\033[38;5;255m\n' "$*"; }
 warn() { printf '\033[38;5;208m[warn] %s\033[39m\n' "$*"; }
 die()  { printf '\033[38;5;196m[err] %s\033[39m\n' "$*" >&2; exit 1; }
 
-USAGE="sudo ./bootstrap.sh <simplex|duplex|receiver|transmitter|sdrreceiver> [full|deps-only|prime-firstboot|upgrade|replace-svxlink|replace-remotetrx|rollback]"
+USAGE="sudo ./bootstrap.sh <simplex|duplex|receiver|transmitter|sdrreceiver> [full|deps-only|upgrade|replace-svxlink|replace-remotetrx|rollback]"
 [ "$(id -u)" -eq 0 ] || die "run as root: $USAGE"
 case "$ROLE" in simplex|duplex|receiver|transmitter|sdrreceiver) ;; *) die "which program? $USAGE";; esac
-case "$MODE" in full|deps-only|prime-firstboot|upgrade|replace-svxlink|replace-remotetrx|rollback) ;; *) die "unknown mode '$MODE' — $USAGE";; esac
+case "$MODE" in full|deps-only|upgrade|replace-svxlink|replace-remotetrx|rollback) ;; *) die "unknown mode '$MODE' — $USAGE";; esac
 
 PROG="tailchaser-$ROLE"
 SERVICE="$PROG.service"
@@ -135,29 +131,15 @@ REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONFIG_TXT=/boot/firmware/config.txt; [ -f "$CONFIG_TXT" ] || CONFIG_TXT=/boot/config.txt
 CMDLINE=/boot/firmware/cmdline.txt;   [ -f "$CMDLINE"   ] || CMDLINE=/boot/cmdline.txt
 
-# ---------------------------------------------------------------------------
-# prime-firstboot: stage the repo at /opt/tailchaser and arm the one-shot that
-# runs `bootstrap.sh <role> full` on the next boot. Run this once when
-# preparing a golden SD image; do NOT do the heavy work now.
-if [ "$MODE" = "prime-firstboot" ]; then
-    say "Priming first-boot self-install of $PROG"
-    if [ "$REPO_DIR" != "$OPT_DIR" ]; then
-        run "mkdir -p '$OPT_DIR'"
-        run "cp -a '$REPO_DIR/.' '$OPT_DIR/'"
-        run "rm -rf '$OPT_DIR/.git'"
-    fi
-    run "chmod +x '$OPT_DIR/bootstrap.sh' '$OPT_DIR/firstboot.sh'"
-    run "install -Dm644 '$OPT_DIR/systemd/tailchaser-firstboot@.service' \
-            /etc/systemd/system/tailchaser-firstboot@.service"
-    run "systemctl daemon-reload"
-    run "systemctl enable tailchaser-firstboot@$ROLE.service"
-    say "Primed: $OPT_DIR staged, first-boot one-shot enabled."
-    say "Image this card (or reboot) — first boot self-installs, then reboots."
-    exit 0
-fi
-
 ALREADY=no
 systemctl is-active --quiet "$SERVICE" && ALREADY=yes
+
+# The ready-made image serves its setup pages on the same port until a program
+# is chosen there. Set up from the shell instead: those pages go.
+setup_pages_off() {
+    systemctl disable --now tailchaser-setup.service >/dev/null 2>&1 || true
+    rm -f "$CONF_DIR/.setup-pending"
+}
 
 # ---------------------------------------------------------------------------
 # Which audio module, which board — and is the sound card there after a
@@ -174,7 +156,7 @@ fi
 if [ -z "$AUDIO_KIND" ]; then
     if   grep -qi audiosense /proc/asound/cards 2>/dev/null;          then AUDIO_KIND=tlv320
     elif grep -qi wm8960 /proc/asound/cards 2>/dev/null;              then AUDIO_KIND=wm8960
-    elif grep -q '^dtoverlay=audiosense-pi' "$CONFIG_TXT" 2>/dev/null; then AUDIO_KIND=tlv320
+    elif grep -qE '^dtoverlay=(audiosense-pi|tailchaser-audiosense)' "$CONFIG_TXT" 2>/dev/null; then AUDIO_KIND=tlv320
     else AUDIO_KIND=wm8960
     fi
 fi
@@ -187,7 +169,7 @@ fi
 case "$BOARD_KIND" in rptr|"") ;; *) die "BOARD=$BOARD_KIND — rptr, or nothing" ;; esac
 # the site's own mixer script, as SvxLink's unit ran it
 [ -n "$MIXER_KIND" ] || { [ -x /usr/sbin/repeater_volume ] && MIXER_KIND=/usr/sbin/repeater_volume; }
-case "$AUDIO_KIND" in wm8960) SOUND_OVERLAY=wm8960-soundcard ;; *) SOUND_OVERLAY=audiosense-pi ;; esac
+case "$AUDIO_KIND" in wm8960) SOUND_OVERLAY=wm8960-soundcard ;; *) SOUND_OVERLAY='\(audiosense-pi\|tailchaser-audiosense\)' ;; esac
 
 # Enable tailchaser-soundcard.service when the firmware does not load the card
 # by itself, or when there are relays to switch. Called once the program and
@@ -383,6 +365,7 @@ if [ "$TAKEOVER" = yes ]; then
 
     say "[6/6] Starting $PROG"
     SINCE="$(date '+%Y-%m-%d %H:%M:%S')"
+    setup_pages_off
     run "systemctl enable $SERVICE"
     run "systemctl start $SERVICE"
     came_up "$SINCE"
@@ -420,9 +403,11 @@ fi
 if [ "$ROLE" = sdrreceiver ]; then
     run "systemctl daemon-reload"
     if "$DESTBIN" -t -c "$CONF" >/dev/null 2>&1; then
+        setup_pages_off
         run "systemctl enable --now $SERVICE"
         say "$PROG is running:  journalctl -u $PROG -f   or  http://<this box>:8081/"
     else
+        setup_pages_off
         run "systemctl enable $SERVICE"
         say "Done. Fill in $CONF (the web SDR, the frequency, the key), check it:"
         say "  sudo $PROG -t -c $CONF   then   sudo systemctl start $SERVICE"
@@ -477,7 +462,19 @@ if [ "$AUDIO_KIND" = tlv320 ]; then
     # the codec is on I2C, the audio on I2S; the overlay comes with the firmware
     grep -q '^dtparam=i2c_arm=on' "$CONFIG_TXT" || run "echo 'dtparam=i2c_arm=on' >> '$CONFIG_TXT'"
     grep -q '^dtparam=i2s=on' "$CONFIG_TXT"     || run "echo 'dtparam=i2s=on' >> '$CONFIG_TXT'"
-    grep -q '^dtoverlay=audiosense-pi' "$CONFIG_TXT" || run "echo 'dtoverlay=audiosense-pi' >> '$CONFIG_TXT'"
+    # A box that loads the card already keeps its line. A new one gets
+    # TailChaser's own overlay (system/overlays): the kernel's audiosense-pi
+    # holds the codec in reset on kernel 6.18. The codec's RESET# is on GPIO
+    # 26, and the firmware lets go of it.
+    if ! grep -qE '^dtoverlay=(audiosense-pi|tailchaser-audiosense)' "$CONFIG_TXT"; then
+        run "apt-get install -y device-tree-compiler"
+        if run "make -C '$REPO_DIR' install-overlay" && [ -f "$(dirname "$CONFIG_TXT")/overlays/tailchaser-audiosense.dtbo" ]; then
+            run "printf '%s\\n' 'gpio=26=op,dh' 'dtoverlay=tailchaser-audiosense' >> '$CONFIG_TXT'"
+        else
+            warn "TailChaser's overlay for the TLV320 could not be built — the kernel's audiosense-pi instead"
+            run "echo 'dtoverlay=audiosense-pi' >> '$CONFIG_TXT'"
+        fi
+    fi
 else
 say "[4/6] Installing WM8960 Audio HAT driver"
 # Kernel headers for the DKMS build (the Waveshare installer asks for the wrong
@@ -517,6 +514,7 @@ say "[6/6] Enabling the $PROG service"
 MODEL="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || true)"
 say "Detected board: ${MODEL:-unknown}"
 run "systemctl daemon-reload"
+setup_pages_off
 # enable (not --now): the sound card + UART changes need a reboot first.
 run "systemctl enable $SERVICE"
 # the repeater board's relays (and its mixer) at every boot

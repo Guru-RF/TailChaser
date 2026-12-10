@@ -20,6 +20,8 @@ typedef struct tag tag_t;
 /* amplitude: RMS of the tag in sample units (32767 = full scale). */
 tag_t *tag_new(float rms);
 void   tag_free(tag_t *t);
+/* Another level, from the next frame on. */
+void   tag_set_level(tag_t *t, float rms);
 
 /* Who the next frames are about. Any thread; takes effect at the next frame
  * boundary. `local`: heard on the repeater's own input. */

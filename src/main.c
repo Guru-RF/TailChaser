@@ -43,6 +43,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <math.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -293,6 +294,188 @@ static void fill_reflector_cfg(reflector_cfg_t *rc, const config_t *cfg, const r
     rc->tcp_heartbeat_ms = 5000;
     rc->udp_heartbeat_ms = l->udp_heartbeat_s * 1000;
     rc->reconnect_max_ms = 20000;
+}
+
+/* ---- the levels, from the admin portal --------------------------------
+ *
+ * The page asks; the sound card and the engine are this thread's. Measuring
+ * the input level: the engine counts (level.h), and what comes out is turned
+ * into the sound card's input gain here, set, and written to the
+ * configuration. The output level and the transmit level are set as they are
+ * asked for, so that the change is heard at once, and written down too.
+ */
+static struct {
+    char           card[72];    /* "hw:0" */
+    mixer_kind_t   kind;
+    bool           real;        /* there is a sound card to set (not a file, not an SDR) */
+    bool           measuring;
+    uint64_t       put_at;
+    admin_levels_t pub;
+} g_lv;
+
+static void levels_publish(admin_t *admin)
+{
+    admin_levels_t *v = &g_lv.pub;
+    v->capture_db  = v->capture_pct >= 0 && v->settable ? mixer_capture_db(g_lv.kind, v->capture_pct) : 0.0f;
+    v->playback_db = v->playback_pct >= 0 && v->settable ? mixer_playback_db(g_lv.kind, v->playback_pct) : 0.0f;
+    admin_levels_put(admin, v);
+}
+
+static void levels_init(admin_t *admin, const config_t *cfg, const role_t *role, bool file_input)
+{
+    admin_levels_t *v = &g_lv.pub;
+    memset(v, 0, sizeof *v);
+    if (file_input)
+        g_lv.kind = MIXER_WM8960;       /* the bench: the scale of a WM8960, and no card to set */
+    v->measure  = role->rx && !role->sdr;
+    v->tx       = role->tx;
+    v->settable = g_lv.kind != MIXER_OTHER && !role->sdr;
+    snprintf(v->card, sizeof v->card, "%s", role->sdr ? "an SDR" : file_input ? "a file" : mixer_kind_name(g_lv.kind));
+    v->capture_pct  = role->rx && !role->sdr ? cfg->audio.capture_pct : -1;
+    v->playback_pct = role->tx ? cfg->audio.playback_pct : -1;
+    v->tx_level_db  = cfg->tx.level_db;
+    v->to_pct = -1;
+    levels_publish(admin);
+}
+
+/* The measurement has ended: say what it found, and set the gain. */
+static void levels_result(admin_t *admin, config_t *cfg, const level_report_t *r)
+{
+    admin_levels_t *v = &g_lv.pub;
+    v->m = *r;
+    v->from_pct = v->capture_pct;
+    v->to_pct = -1;
+    v->applied_db = 0.0f;
+    v->saved = false;
+    switch (r->verdict) {
+    case LEVEL_NO_AUDIO:
+        snprintf(v->note, sizeof v->note, "Nothing came from the receiver (%.0f dBFS). Is the radio on the right "
+                 "frequency, did its squelch open, is the audio connected? Nothing was changed.", (double)r->all_db);
+        break;
+    case LEVEL_NO_VOICE:
+        snprintf(v->note, sizeof v->note, "There was audio (%.0f dBFS) but hardly a voice in it: %.1f s, and %.0f s are "
+                 "needed. Noise or a carrier alone says nothing about the level. Talk all the time, and measure "
+                 "again. Nothing was changed.", (double)r->all_db, r->voiced_ms / 1000.0, r->need_ms / 1000.0);
+        break;
+    default:
+        break;
+    }
+    if (r->verdict != LEVEL_GOOD && r->verdict != LEVEL_WEAK && r->verdict != LEVEL_LOUD && r->verdict != LEVEL_CLIPPED) {
+        log_info("level: %s — %s", level_verdict_name(r->verdict), v->note);
+        return;
+    }
+    char found[160];
+    if (r->verdict == LEVEL_CLIPPED)
+        snprintf(found, sizeof found, "The input clipped (%ld samples at full scale): it is too loud by an unknown "
+                 "amount.", r->clipped);
+    else
+        snprintf(found, sizeof found, "Speech at %.0f dBFS, peaks at %.0f dBFS.", (double)r->speech_db, (double)r->peak_db);
+    if (r->verdict == LEVEL_GOOD) {
+        snprintf(v->note, sizeof v->note, "%s That is right (aim: speech at %.0f dBFS, no peak above %.0f): "
+                 "nothing to change.", found, (double)LEVEL_TARGET_DB, (double)LEVEL_PEAK_DB);
+    } else if (!v->settable || v->capture_pct < 0) {
+        snprintf(v->note, sizeof v->note, "%s The input gain should go %s by %.0f dB. TailChaser does not set this "
+                 "sound card%s: change it with alsamixer, and measure again.", found,
+                 r->change_db > 0 ? "up" : "down", fabs((double)r->change_db),
+                 v->settable ? " ([audio] capture_pct = keep)" : "");
+    } else {
+        float was = mixer_capture_db(g_lv.kind, v->capture_pct);
+        int   pct = mixer_capture_pct(g_lv.kind, was + r->change_db);
+        float got = mixer_capture_db(g_lv.kind, pct) - was;
+        if (pct == v->capture_pct) {
+            snprintf(v->note, sizeof v->note, "%s The input gain should go %s by %.0f dB, but it is at the end of its "
+                     "range (%d). %s", found, r->change_db > 0 ? "up" : "down", fabs((double)r->change_db), pct,
+                     r->change_db > 0 ? "Turn the receiver's audio up." : "Turn the receiver's audio down.");
+        } else {
+            if (g_lv.real && mixer_set_capture(g_lv.card, g_lv.kind, pct) != 0) {
+                snprintf(v->note, sizeof v->note, "%s The input gain could not be set on the sound card.", found);
+                log_warn("level: %s", v->note);
+                return;
+            }
+            char val[16];
+            snprintf(val, sizeof val, "%d", pct);
+            cfg->audio.capture_pct = pct;
+            v->capture_pct = pct;
+            v->to_pct = pct;
+            v->applied_db = got;
+            v->saved = admin_conf_set(admin, "audio", "capture_pct", val);
+            bool all = fabsf(got - r->change_db) < 1.0f;
+            snprintf(v->note, sizeof v->note, "%s The input gain went from %d to %d (%+.1f dB)%s%s%s", found,
+                     v->from_pct, pct, (double)got,
+                     all ? "." : ": that is as far as it goes, ",
+                     all ? "" : r->change_db > 0 ? "turn the receiver's audio up." : "turn the receiver's audio down.",
+                     r->verdict == LEVEL_CLIPPED ? " Measure again: after clipping the first result is only a step."
+                     : v->saved ? " Saved as [audio] capture_pct." : " It could NOT be saved in the configuration.");
+        }
+    }
+    log_info("level: %s — %s", level_verdict_name(r->verdict), v->note);
+}
+
+static void levels_pump(admin_t *admin, engine_t *eng, config_t *cfg, const role_t *role)
+{
+    admin_levels_t *v = &g_lv.pub;
+    admin_levels_cmd_t c;
+    bool changed = false;
+    if (admin_levels_cmd(admin, &c)) {
+        char val[24];
+        if (c.cancel && g_lv.measuring) {
+            engine_level_cancel(eng);
+            g_lv.measuring = false;
+            memset(&v->m, 0, sizeof v->m);
+            v->m.verdict = LEVEL_CANCELLED;
+            snprintf(v->note, sizeof v->note, "Stopped. Nothing was changed.");
+            changed = true;
+        }
+        if (c.measure && !g_lv.measuring) {
+            memset(&v->m, 0, sizeof v->m);
+            v->to_pct = -1;
+            v->saved = false;
+            if (engine_level_start(eng, c.seconds)) {
+                g_lv.measuring = true;
+                v->m.verdict = LEVEL_RUNNING;
+                v->m.seconds = c.seconds;
+                v->note[0] = '\0';
+            } else {
+                snprintf(v->note, sizeof v->note, "The node is busy: somebody is on the air or on the talkgroup. "
+                         "Start again when it is quiet.");
+            }
+            changed = true;
+        }
+        if (c.set_level && role->tx) {
+            engine_set_tx_level(eng, c.tx_level_db);
+            cfg->tx.level_db = c.tx_level_db;
+            v->tx_level_db = c.tx_level_db;
+            snprintf(val, sizeof val, "%.1f", (double)c.tx_level_db);
+            admin_conf_set(admin, "tx", "level_db", val);
+            changed = true;
+        }
+        if (c.set_play && role->tx) {
+            if (g_lv.real && g_lv.kind != MIXER_OTHER)
+                mixer_set_playback(g_lv.card, g_lv.kind, c.playback_pct);
+            cfg->audio.playback_pct = c.playback_pct;
+            v->playback_pct = c.playback_pct;
+            snprintf(val, sizeof val, "%d", c.playback_pct);
+            admin_conf_set(admin, "audio", "playback_pct", val);
+            changed = true;
+        }
+        if (c.test && !g_lv.measuring)
+            engine_test_tx(eng);
+    }
+    if (g_lv.measuring) {
+        level_report_t r;
+        if (engine_level_poll(eng, &r)) {
+            g_lv.measuring = false;
+            levels_result(admin, cfg, &r);
+            changed = true;
+        } else if (mono_ms() - g_lv.put_at >= 200) {    /* where it is, for the page */
+            v->m = r;
+            changed = true;
+        }
+    }
+    if (changed) {
+        g_lv.put_at = mono_ms();
+        levels_publish(admin);
+    }
 }
 
 static void log_setup(const config_t *cfg, const role_t *role)
@@ -547,20 +730,21 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
         }
 
         /* ---- sound card: flat path, the levels the node was set up with ---- */
-        {
-            char card[72], cardname[80];
-            mixer_card_from_device(cfg->audio.alsa_device, card, sizeof card);
-            bool wm = mixer_card_is_wm8960(card, cardname, sizeof cardname);
+        if (!role->sdr) {
+            char cardname[80];
+            mixer_card_from_device(cfg->audio.alsa_device, g_lv.card, sizeof g_lv.card);
+            g_lv.kind = mixer_card_kind(g_lv.card, cardname, sizeof cardname);
+            g_lv.real = true;
             int cap_pct  = role->rx ? cfg->audio.capture_pct : -1;
             /* a receiver never drives its transmit input */
             int play_pct = role->tx ? cfg->audio.playback_pct : cap_pct >= 0 ? 0 : -1;
             if (cap_pct < 0 && play_pct < 0)
                 log_info("audio: sound card \"%s\" — mixer left as it is", cardname);
-            else if (!wm)
-                log_warn("audio: sound card \"%s\" is not a WM8960 — mixer left as it is; set "
+            else if (g_lv.kind == MIXER_OTHER)
+                log_warn("audio: sound card \"%s\" is not a WM8960 or a TLV320AIC3204 — mixer left as it is; set "
                          "its levels with alsamixer (capture_pct / playback_pct = keep)", cardname);
             else
-                mixer_apply_raw_audio(card, play_pct, cap_pct);
+                mixer_apply_raw_audio(g_lv.card, g_lv.kind, play_pct, cap_pct);
         }
 
         /* ---- SA818: one fixed channel ---- */
@@ -598,8 +782,10 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
         else
             snprintf(file, sizeof file, "/var/lib/tailchaser/admin-%s.conf", role->name);
         admin = admin_new(file, cfgpath, role->name, "/proc/self/exe");
-        if (admin)
+        if (admin) {
             status_set_admin(status, admin);
+            levels_init(admin, cfg, role, file_input);
+        }
     }
     if (cfg->status.monitor && cfg->status.http_port > 0) {
         monitor = monitor_new();
@@ -767,8 +953,11 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
         uint64_t now = mono_ms();
         if (admin) {
             bool brx, btx;
+            levels_pump(admin, eng, cfg, role);
             admin_blocks(admin, &brx, &btx);
-            engine_set_block(eng, brx, btx);
+            /* the input level is measured: what is said for it goes nowhere, and nothing is sent */
+            bool lv = engine_level_active(eng);
+            engine_set_block(eng, brx || lv, btx || lv);
             if (admin_restart_wanted(admin) && engine_idle(eng)) {
                 log_info("restart asked for in the admin portal — stopping; the service starts it again");
                 break;

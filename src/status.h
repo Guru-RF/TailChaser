@@ -143,6 +143,11 @@ void status_set_admin(status_t *s, struct admin *a);
 /* Listening in: /monitor/rx and /monitor/tx are served from this. */
 struct monitor;
 void status_set_monitor(status_t *s, struct monitor *m);
+/* The setup program has no status to show: "/" sends the browser to `path`
+ * (a string that stays). */
+void status_set_home(status_t *s, const char *path);
+/* The HTTP server is up (the port was free). */
+bool status_serving(const status_t *s);
 /* A transmit site: the status of its receive site (a tailchaser-receiver's
  * /status.json) is fetched and passed on as "remote_receiver", so whoever
  * asks only has to ask here. port 0 = not. */

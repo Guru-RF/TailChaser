@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS
+# TailChaser. Installed as /etc/sudoers.d/tailchaser (root:root, 0440).
+#
+# The programs run as the user "tailchaser". The few things their admin pages
+# do as root (Tailscale, SSH keys, the first setup, a reboot) go through one
+# helper, which checks every argument itself. That helper, and nothing else,
+# may be run without a password.
+Defaults:tailchaser !requiretty, !lecture
+tailchaser ALL=(root) NOPASSWD: /usr/local/lib/tailchaser/tailchaser-helper

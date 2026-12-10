@@ -72,6 +72,20 @@ int  engine_add_rxlink(engine_t *e, netrx_t *link, const char *name, float sigle
 
 /* A test transmission (tones), as soon as the transmitter is free. */
 void engine_test_tx(engine_t *e);
+
+/* The input level (level.h): measure what comes from the sound card for this
+ * many seconds. False when there is no receiver on a sound card here, or when
+ * the node is busy. While it runs the caller keeps receiver and transmitter
+ * blocked (engine_set_block): what is said for the measurement goes nowhere,
+ * and nothing is transmitted. */
+#include "level.h"
+bool engine_level_start(engine_t *e, int seconds);
+void engine_level_cancel(engine_t *e);
+bool engine_level_active(const engine_t *e);
+/* Where it is. True once, when it has ended: `r` is then the result. */
+bool engine_level_poll(engine_t *e, level_report_t *r);
+/* [tx] level_db, from now on (the admin portal's output level). */
+void engine_set_tx_level(engine_t *e, float level_db);
 /* From the admin portal or the API. A blocked receiver is a squelch that
  * never opens; a blocked transmitter is never keyed, whatever the logic
  * decides. */

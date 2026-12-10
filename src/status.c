@@ -29,6 +29,7 @@ struct status {
     atomic_bool       stop;
     struct admin     *admin;
     struct monitor   *monitor;
+    const char       *home;             /* the setup program: "/" is this page */
     char              remote_host[256];
     int               remote_port;
     char             *remote_json;      /* the last answer, or NULL */
@@ -614,6 +615,10 @@ static bool serve(status_t *s, int fd, const char *peer)
     }
     if (!is_get) {
         respond(fd, "405 Method Not Allowed", "text/plain", "read-only\n", 10);
+    } else if (s->home && (!strcmp(path, "/") || !strcmp(path, "/index.html"))) {
+        char loc[96];
+        snprintf(loc, sizeof loc, "Location: %s\r\n", s->home);
+        respond_h(fd, "302 Found", "text/plain", loc, "", 0);
     } else if (!strcmp(path, "/") || !strcmp(path, "/index.html")) {
         respond(fd, "200 OK", "text/html; charset=utf-8", PAGE, sizeof PAGE - 1);
     } else if (!strcmp(path, "/status.json")) {
@@ -630,6 +635,8 @@ static bool serve(status_t *s, int fd, const char *peer)
 
 void status_set_admin(status_t *s, struct admin *a) { s->admin = a; }
 void status_set_monitor(status_t *s, struct monitor *m) { s->monitor = m; }
+void status_set_home(status_t *s, const char *path) { s->home = path; }
+bool status_serving(const status_t *s) { return s->running; }
 
 void status_set_remote(status_t *s, const char *host, int port)
 {

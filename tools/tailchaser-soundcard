@@ -15,7 +15,13 @@
 #   MIXER_SCRIPT=/usr/sbin/repeater_volume
 CONF="${1:-/etc/tailchaser/soundcard.conf}"
 CARDS="${TAILCHASER_CARDS:-/proc/asound/cards}"
+OVERLAYS="${TAILCHASER_OVERLAYS:-/boot/firmware/overlays}"
+PENDING="${TAILCHASER_PENDING:-/etc/tailchaser/.setup-pending}"
+# How long to wait for the card. After a setup in the browser that has not
+# shown yet that it works, only a short while: the setup pages have to come
+# back soon when the sound card that was chosen is not there.
 WAIT="${TAILCHASER_CARD_WAIT:-30}"
+[ ! -e "$PENDING" ] || [ -n "$TAILCHASER_CARD_WAIT" ] || WAIT=15
 AUDIO=""; BOARD=""; MIXER_SCRIPT=""
 if [ -r "$CONF" ]; then
     while IFS='=' read -r k v; do
@@ -29,7 +35,10 @@ fi
 
 case "$AUDIO" in
     wm8960) NAME=wm8960;     OVERLAY=wm8960-soundcard ;;
-    tlv320) NAME=audiosense; OVERLAY=audiosense-pi ;;
+    tlv320) NAME=audiosense; OVERLAY=audiosense-pi
+            # TailChaser's own overlay, where it is installed: the kernel's
+            # holds the codec in reset on 6.18 (system/overlays).
+            [ ! -f "$OVERLAYS/tailchaser-audiosense.dtbo" ] || OVERLAY=tailchaser-audiosense ;;
     "")     NAME="";         OVERLAY="" ;;
     *)      echo "tailchaser-soundcard: AUDIO=$AUDIO in $CONF is not wm8960 or tlv320" >&2; exit 2 ;;
 esac
@@ -60,8 +69,10 @@ if [ -n "$NAME" ]; then
         if [ "$AUDIO" = wm8960 ] && [ -x /usr/bin/wm8960-soundcard ]; then
             /usr/bin/wm8960-soundcard               # the driver's own loader
         else
-            dtparam i2c_arm=on
-            dtoverlay "$OVERLAY"
+            # the codec's RESET# is on GPIO 26: let go of it first
+            [ "$OVERLAY" != tailchaser-audiosense ] || pin_high 26
+            timeout 10 dtparam i2c_arm=on
+            timeout 10 dtoverlay "$OVERLAY"
         fi
         i=0
         while ! have && [ "$i" -lt "$WAIT" ]; do sleep 1; i=$((i + 1)); done

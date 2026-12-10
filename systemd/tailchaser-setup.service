@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS
+# The ready-made image before it is set up: the admin pages on port 8080, and
+# nothing else. No radio, no sound card, no GPIO: it cannot key a transmitter.
+# The setup there writes the configuration, enables one of the five programs
+# and disables this unit.
+[Unit]
+Description=TailChaser — first setup in a browser (http://<this box>:8080/admin)
+Documentation=https://github.com/Guru-RF/TailChaser
+After=network.target
+# One of them, or this: they share port 8080. Starting a program stops the
+# setup pages, and the other way round (which unkeys: their ExecStopPost).
+Conflicts=tailchaser-simplex.service tailchaser-duplex.service tailchaser-receiver.service tailchaser-transmitter.service tailchaser-sdrreceiver.service
+# ...and one after the other: the one that stops has let go of the port
+# before the one that starts asks for it.
+Before=tailchaser-simplex.service tailchaser-duplex.service tailchaser-receiver.service tailchaser-transmitter.service tailchaser-sdrreceiver.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/tailchaser-setup
+Restart=always
+RestartSec=3
+User=tailchaser
+
+# It runs "sudo -n tailchaser-helper ..." (see system-admin.conf): no
+# NoNewPrivileges. What costs nothing stays.
+NoNewPrivileges=no
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=tailchaser
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
