@@ -16,7 +16,8 @@ same, plus the priority rule (a station on the input wins over the talkgroup).
 
 Scenario 3 — tailchaser-duplex as it comes (`[ident] hang_ms` not set): after
 an over the carrier stays up `[tx] hang_ms`, after the identification on a
-quiet channel it drops as soon as the Morse is out.
+quiet channel it drops as soon as the Morse is out. With `[gate] tail_silence
+= false` the over is repeated to its last word.
 
 Standard library only; the stand-ins come from tests/e2e_simplex.py. Takes
 about half a minute (the audio plays in real time).
@@ -383,9 +384,15 @@ bind = 127.0.0.1
     check(len(g) >= 2 and blop(rec, t_beep, beep_len),
           f"over 1 is repeated, with a blop after it ({beep_len * 1000:.0f} ms)")
     if t_beep:
-        first = g[0][0]
-        check(near(t_beep - first, 3.2, 0.35),
-              f"...to its last word: {t_beep - first:.2f} s from the first sound to the beep")
+        # [gate] tail_silence, on for a repeater as it comes: what still waited
+        # when the station unkeyed (the look-back, the TX delay, the queue) is
+        # not sent, and the beep follows at once.
+        said = [x for x in g if x[1] <= t_beep]
+        on_air = said[-1][1] - said[0][0] if said else 0.0
+        gap = t_beep - (said[-1][1] if said else 0)
+        check(2.0 <= on_air <= 2.78 and gap < 0.3,
+              f"...the station does not hear the end of its own over back: {on_air:.2f} s of it on the air, "
+              f"the beep {gap * 1000:.0f} ms behind")
         check(abs(speech_db(rec, s, t_beep - 0.1) + 20) <= 4.0,
               f"...at the normalised level ({speech_db(rec, s, t_beep - 0.1):.1f} dBFS)")
     s, e_ = b[2]
@@ -435,6 +442,7 @@ interval_min = 1
 
 [gate]
 mode = on
+tail_silence = false
 
 [audio]
 alsa_device = file:pause:1000,{wavs['loud']},pause:30000
@@ -463,6 +471,11 @@ bind = 127.0.0.1
         return
     s, e_ = b[0]
     t_beep, beep_len, hz = beep_of(rec, s, e_)
+    g = groups(rec, s, e_)
+    if t_beep and g:
+        check(near(t_beep - g[0][0], 3.2, 0.35),
+              f"[gate] tail_silence = false: the over is repeated to its last word, "
+              f"{t_beep - g[0][0]:.2f} s from the first sound to the beep")
     hang = e_ - (t_beep + beep_len) if t_beep else 0.0
     check(t_beep is not None and near(hang, 3.0, 0.3),
           f"after an over the carrier stays up [tx] hang_ms: {hang:.2f} s of 3.00 s")

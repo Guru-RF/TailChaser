@@ -169,7 +169,9 @@ def main():
         check(" 101" in out["tx"][0] and 2.8 <= len(tx) / 16000 <= 5.5,
               f"the output: what goes to the transmitter, while it transmits ({len(tx) / 16000:.1f} s)")
         loudt = [i for i in range(0, len(tx) - 1600, 1600) if rms_db(tx[i:i + 1600]) > -50]
-        check(20 <= len(loudt) <= 36, f"...the station repeated, and the beep ({len(loudt) / 10:.1f} s loud)")
+        # 2 s of speech; the repeater drops what it still had waiting when the
+        # station unkeys ([gate] tail_silence: the TX delay, the queue)
+        check(15 <= len(loudt) <= 36, f"...the station repeated, and the beep ({len(loudt) / 10:.1f} s loud)")
 
         # Two short overs more, with one listener on the output alone: then
         # nothing else wakes its sender up. The last piece of each over has to
@@ -189,9 +191,16 @@ def main():
         for o in overs:
             pcm = [v for i in o for v in msgs[i][1]]
             loud = [rms_db(pcm[k:k + 160]) > -45 for k in range(0, len(pcm) - 159, 160)]
+            # where the page starts again from silence: the over was cut there
+            # and the beep follows after a pause, not one sound with what went before
+            cut, pos = set(), 0
+            for i in o:
+                if i != o[0] and i in starts:
+                    cut.add(pos // 160)
+                pos += len(msgs[i][1])
             end = max((k for k, f in enumerate(loud) if f), default=0)
             beg = end
-            while beg > 0 and loud[beg - 1]:
+            while beg > 0 and loud[beg - 1] and beg not in cut:
                 beg -= 1
             b0, b1, pos, carry = beg * 160, (end + 1) * 160, 0, []
             for i in o:

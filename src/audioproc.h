@@ -29,6 +29,7 @@ typedef struct {
     float target_db;        /* level the loud parts of speech are brought to (dBFS RMS) */
     float max_gain_db;      /* a weak station is amplified by this much at most        */
     float min_gain_db;      /* a hot one is attenuated by this much at most (negative) */
+    float peak_db;          /* the ceiling: no sample comes above it (dBFS, -12..0)    */
 } agc_params_t;
 
 typedef struct {
@@ -37,6 +38,8 @@ typedef struct {
     float  level_db;        /* the speech level: follows the loud frames */
     float  gain_db;         /* gain aimed at                             */
     float  applied;         /* linear gain at the end of the last frame  */
+    float  ceil, knee;      /* the soft clip: the ceiling, where it starts (linear) */
+    int    quiet_ms;        /* how long the frames have come out under the target   */
     float  hp_x, hp_y;      /* measuring filter (hum, CTCSS leak)        */
     /* statistics of the over, for the log */
     double sum_in_db, sum_gain_db;

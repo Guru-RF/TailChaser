@@ -185,6 +185,15 @@ capture_pct   = 50         # sound card input gain 0..100 — audio from the rad
                            #   codec's routes are set too: in on IN1_L, out on LOL.
                            # "keep" = do not touch that level. Another sound card
                            # is left alone: set it with alsamixer.
+capture_auto  = true       # When the input clips at the sound card on 3 of the last
+                           #   10 overs, with loud speech (-20 dBFS or more: not
+                           #   clicks or a squelch tail), capture_pct goes 2 dB down by itself (at
+                           #   most every 10 minutes, between overs) and is saved
+                           #   here. The levels in dBFS the receiver is judged by
+                           #   move with it: [gate] and [ctcss] min_level_db,
+                           #   [siglev] noise_open_db / noise_full_db. Never up:
+                           #   that is the Levels measurement's work. Not with
+                           #   capture_pct = keep.
 
 # Every station comes in at its own level — its deviation, its microphone, this
 # receiver's sound card. Before the audio goes to the repeater
@@ -195,6 +204,9 @@ deemphasis    = false      # true = audio straight from a discriminator: bring t
 normalize     = true
 normalize_target_db   = -20   # the level speech is brought to (dBFS RMS)
 normalize_max_gain_db = 30    # a weak station is amplified by this much at most
+normalize_peak_db     = -1    # no peak above this (dBFS): from 3 dB under it peaks
+                              #   are rounded off. Under full scale, because the
+                              #   voice codec to the talkgroup puts a little back.
 preamp_db     = 0          # fixed software gain before the normaliser
 buffer_periods = 4         # sound card buffer, in 20 ms periods (2..16)
 

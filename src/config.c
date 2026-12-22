@@ -31,10 +31,12 @@ void config_defaults(config_t *cfg, const role_t *role)
     cfg->audio.buffer_periods = 4;
     cfg->audio.capture_pct    = 50;
     cfg->audio.playback_pct   = 77;
+    cfg->audio.capture_auto   = true;
     cfg->audio.preamp_db      = 0.0f;
     cfg->audio.normalize             = true;
     cfg->audio.normalize_target_db   = -20.0f;
     cfg->audio.normalize_max_gain_db = 30.0f;
+    cfg->audio.normalize_peak_db     = -1.0f;
     cfg->tx.normalize                = true;
     cfg->tx.normalize_max_gain_db    = 15.0f;
     cfg->audio.capture  = true;
@@ -174,6 +176,10 @@ void config_defaults(config_t *cfg, const role_t *role)
          * lost to the delay; and a repeater keeps its carrier between overs. */
         cfg->tx.delay_ms = 300;
         cfg->tx.hang_ms  = 3000;
+        /* The station on the input listens to the output from the moment it
+         * unkeys: what the transmitter still has waiting then is the end of
+         * its own over, and is dropped (engine.c, rx_over_end()). */
+        cfg->gate.tail_silence = true;
     }
     if (role->uplink) {
         /* A repeater receiver (gate.h): the talker hears the repeater, so the
@@ -184,9 +190,6 @@ void config_defaults(config_t *cfg, const role_t *role)
         cfg->gate.dtmf_opens        = true;
         cfg->gate.vad.min_voiced_ms = 140;
     }
-
-    if (role->remote_rx)
-        cfg->gate.tail_silence = true;          /* as its receiver: engine.c, rx_over_end() */
 
     snprintf(cfg->log_level, sizeof cfg->log_level, "info");
 }
@@ -540,6 +543,7 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         if (!strcmp(key, "normalize"))             BOOL(a->normalize);
         if (!strcmp(key, "normalize_target_db"))   FLT(a->normalize_target_db);
         if (!strcmp(key, "normalize_max_gain_db")) FLT(a->normalize_max_gain_db);
+        if (!strcmp(key, "normalize_peak_db"))     FLT(a->normalize_peak_db);
         if (!strcmp(key, "deemphasis"))   BOOL(a->deemphasis);
         if (!strcmp(key, "alsa_device"))   STR(a->alsa_device);
         if (!strcmp(key, "audio_channel")) {
@@ -553,6 +557,7 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
             if (!strcasecmp(v, "keep")) { a->capture_pct = -1; return 1; }
             INT(a->capture_pct);
         }
+        if (!strcmp(key, "capture_auto"))  BOOL(a->capture_auto);
         if (!strcmp(key, "playback_pct")) {
             if (!strcasecmp(v, "keep")) { a->playback_pct = -1; return 1; }
             INT(a->playback_pct);
@@ -1090,6 +1095,8 @@ int config_validate(const config_t *cfg, const role_t *role)
         FAIL("config: [tx] normalize_max_gain_db must be 0..40");
     if (cfg->audio.normalize_max_gain_db < 0.0f || cfg->audio.normalize_max_gain_db > 40.0f)
         FAIL("config: [audio] normalize_max_gain_db must be 0..40");
+    if (cfg->audio.normalize_peak_db > 0.0f || cfg->audio.normalize_peak_db < -12.0f)
+        FAIL("config: [audio] normalize_peak_db must be -12..0 (dBFS)");
 
     if (role->rx) {
         const gate_params_t *g = &cfg->gate;

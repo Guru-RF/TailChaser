@@ -171,8 +171,16 @@ their deviation, their microphone, the receiver's sound card. Before received
 audio goes anywhere (the talkgroup, the repeater's own transmitter, the transmit
 site), each over is brought to the same speech level: `[audio] normalize`
 (on by default), `normalize_target_db = -20`, `normalize_max_gain_db = 30`. The
-gain follows the loud parts of speech, drops fast and rises slowly, so pauses
-are not pumped up and an empty channel's hiss is left alone. Audio *from* the
+gain follows the loud parts of speech, drops fast and rises slowly (6 dB a
+second). In a pause between words, frames more than 6 dB under the speech,
+the level and the gain stay where they are for up to 1.5 s: the noise of a
+weak station that fills the pause is not pulled up, and does not breathe
+with the speech. Quieter for longer is a talker that has gone quieter, and
+is followed. An empty channel's hiss is left alone. No peak comes
+above `normalize_peak_db` (−1 dBFS): from 3 dB under it peaks are rounded
+off, not clipped. It stays under full scale because the voice codec on the
+way to the talkgroup puts a little of a peak back, and a peak sent at 0 dBFS
+would come out clipped at the other end. Audio *from* the
 talkgroup to the transmitter is set with the sound card level (`playback_pct`,
 which sets the deviation) and `[tx] gain_db`, as before.
 
@@ -217,6 +225,13 @@ the last overs with what the gate made of each, what was transmitted.
   status page say so);
 - the carrier comes up `[tx] delay_ms` (300) before the audio — nothing is
   lost, the audio waits — and stays up `hang_ms` (3000) after the last audio;
+- **the station does not hear its own tail**: the transmitter runs behind its
+  receiver (the tone decoder, the first over's look-back, the TX delay, the
+  sound card), so when a station on the input unkeys, the end of its over is
+  still waiting to go out. That is dropped and the roger beep comes at once
+  (`[gate] tail_silence`, on). The cost is the last moment of an over:
+  stations soon learn to wait a breath before letting go. `false` sends every
+  over to its last word, and the station hears that last bit come back;
 - **an over from the network** ends with the "bleep blop", one from the
   repeater's own input with the roger beep;
 - **which repeater an over from the network came through** can be sent in fast
@@ -462,9 +477,6 @@ open and nobody there (reads 0), `noise_full_db` the hiss under a strong
 station (reads 100); `/status.json` shows the hiss live as `noise.level_db`.
 The status page draws 0..100 as S1..S9+60, and the reflector is told the
 same number — so leave `[status] rssi_lo`/`rssi_hi` out on such a set.
-On a repeater whose own receiver hears a last word of the station come back
-when it lets go, `[gate] tail_silence = true` drops what is still waiting to
-be sent at that moment.
 `/status.json` shows the tone level and its margin over the noise
 live under `"ctcss"`; `./ctcsstest -f 79.7 recording.wav` does the same for a
 16 kHz recording of the receiver. The gate still decides whether what came
@@ -920,9 +932,20 @@ Three signals put something on the air on request, each in a quiet moment:
     TLV320AIC3204 it is the microphone amplifier, 0 to 33 dB. Another sound
     card is not set by TailChaser: the page then says how many dB to change
     with `alsamixer`.
-  - A receiver that gets its signal strength from the noise (`[siglev]`)
-    hears that noise louder or weaker by the same dB after a change: set
-    `noise_open_db` and `noise_full_db` again.
+  - Everything the receiver is judged by in dBFS moves with a change, by the
+    same dB, and is saved with it: `[gate] min_level_db`, `[ctcss]
+    min_level_db`, and the noise signal meter's `[siglev] noise_open_db` and
+    `noise_full_db`. A weak station that was heard before is heard after.
+  - **And by itself** (`[audio] capture_auto`, on): when the input clips at
+    the sound card on 3 of the last 10 overs, the gain goes 2 dB down,
+    between overs, at most every 10 minutes, and is saved, with the levels
+    above. A clipped over is squashed flat, and its noise and flutter come up
+    between the words. An over counts only when its speech was loud too
+    (-20 dBFS or more): a few samples at full scale under quiet speech are
+    clicks or the squelch tail's burst, and a lower input would only make the
+    speech quieter. It only goes down: turning up is the measurement's
+    work. The log says each step; at the bottom of the gain's range it says
+    to turn the receiver's audio down. Not with `capture_pct = keep`.
 - **The gate**: run `mode = monitor` for a day and read the status page. The
   detector settings and what they trade off are in
   [docs/DETECTION.md](docs/DETECTION.md); `make tools` builds `vadtest`,

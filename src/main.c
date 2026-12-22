@@ -309,7 +309,10 @@ static struct {
     mixer_kind_t   kind;
     bool           real;        /* there is a sound card to set (not a file, not an SDR) */
     bool           measuring;
+    bool           bench;       /* a file for a sound card: a WM8960's scale, nothing to set */
     uint64_t       put_at;
+    uint64_t       auto_at;     /* [audio] capture_auto: the last step down */
+    bool           auto_bottom; /* ...it could go no further, and that was said */
     admin_levels_t pub;
 } g_lv;
 
@@ -338,8 +341,91 @@ static void levels_init(admin_t *admin, const config_t *cfg, const role_t *role,
     levels_publish(admin);
 }
 
+static void conf_save(admin_t *admin, const char *section, const char *key, float v)
+{
+    char val[24];
+    snprintf(val, sizeof val, "%.1f", (double)v);
+    if (admin)
+        admin_conf_set(admin, section, key, val);
+}
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* The sound card's input gain moved by db: everything on the receiver that is
+ * judged in dBFS moves with it, or a station that was heard before is not
+ * now — the gate's least level, the tone squelch's, the noise signal meter's
+ * two ends. In the configuration (and saved), and in the engine. */
+static void input_gain_moved(admin_t *admin, engine_t *eng, config_t *cfg, float db)
+{
+    if (db != 0.0f) {
+        cfg->gate.vad.min_level_db = clampf(cfg->gate.vad.min_level_db + db, -90.0f, 0.0f);
+        conf_save(admin, "gate", "min_level_db", cfg->gate.vad.min_level_db);
+        if (cfg->ctcss.detect) {
+            cfg->ctcss.min_level_db = clampf(cfg->ctcss.min_level_db + db, -80.0f, 0.0f);
+            conf_save(admin, "ctcss", "min_level_db", cfg->ctcss.min_level_db);
+        }
+        if (cfg->siglev.mode == SIGLEV_NOISE) {
+            cfg->siglev.noise_open_db = clampf(cfg->siglev.noise_open_db + db, -97.0f, 0.0f);
+            cfg->siglev.noise_full_db = clampf(cfg->siglev.noise_full_db + db, -100.0f, cfg->siglev.noise_open_db - 3.0f);
+            conf_save(admin, "siglev", "noise_open_db", cfg->siglev.noise_open_db);
+            conf_save(admin, "siglev", "noise_full_db", cfg->siglev.noise_full_db);
+        }
+        log_info("audio: the input moved %+.1f dB — with it: [gate] min_level_db %.1f%s", (double)db,
+                 (double)cfg->gate.vad.min_level_db,
+                 cfg->ctcss.detect || cfg->siglev.mode == SIGLEV_NOISE ? ", and the tone squelch / noise meter levels" : "");
+    }
+    engine_input_moved(eng, db);
+}
+
+/* [audio] capture_auto: overs keep clipping at the sound card — the input
+ * gain goes down a step, between overs, at most every AUTO_GAP_MS, and is
+ * saved. Never up: a quiet input costs nothing that the normaliser does not
+ * give back, and turning up is the Levels measurement's work. */
+#define AUTO_STEP_DB  2.0f
+#define AUTO_GAP_MS   (10 * 60 * 1000)
+static void capture_auto(admin_t *admin, engine_t *eng, config_t *cfg, const role_t *role)
+{
+    if (!cfg->audio.capture_auto || !role->rx || role->sdr || cfg->audio.capture_pct < 0 ||
+        (g_lv.kind == MIXER_OTHER && !g_lv.bench) || g_lv.measuring)
+        return;
+    int n = engine_input_hot(eng);
+    if (n == 0 || (g_lv.auto_at && mono_ms() - g_lv.auto_at < AUTO_GAP_MS))
+        return;
+    mixer_kind_t kind = g_lv.bench ? MIXER_WM8960 : g_lv.kind;
+    int   pct = cfg->audio.capture_pct;
+    float was = mixer_capture_db(kind, pct);
+    int   to  = mixer_capture_pct(kind, was - AUTO_STEP_DB);
+    if (to >= pct) {
+        if (!g_lv.auto_bottom)
+            log_warn("audio: the input clipped on %d of the last 10 overs, and its gain is at the bottom "
+                     "([audio] capture_pct = %d) — turn the receiver's audio down%s", n, pct,
+                     kind == MIXER_WM8960 ? ", or the WM8960's input boost (LINPUT1) a step" : "");
+        g_lv.auto_bottom = true;
+        engine_input_moved(eng, 0.0f);
+        return;
+    }
+    if (g_lv.real && mixer_set_capture(g_lv.card, kind, to) != 0) {
+        log_warn("audio: the input clipped on %d of the last 10 overs, but its gain could not be set", n);
+        engine_input_moved(eng, 0.0f);
+        return;
+    }
+    float got = mixer_capture_db(kind, to) - was;
+    char val[16];
+    snprintf(val, sizeof val, "%d", to);
+    bool saved = admin && admin_conf_set(admin, "audio", "capture_pct", val);
+    log_info("audio: the input clipped on %d of the last 10 overs — input gain %d -> %d (%+.1f dB)%s "
+             "([audio] capture_auto)", n, pct, to, (double)got,
+             saved ? ", saved" : ", NOT saved: it holds until the next restart");
+    cfg->audio.capture_pct = to;
+    g_lv.pub.capture_pct = to;
+    g_lv.auto_at = mono_ms();
+    input_gain_moved(admin, eng, cfg, got);
+    if (admin)
+        levels_publish(admin);
+}
+
 /* The measurement has ended: say what it found, and set the gain. */
-static void levels_result(admin_t *admin, config_t *cfg, const level_report_t *r)
+static void levels_result(admin_t *admin, engine_t *eng, config_t *cfg, const level_report_t *r)
 {
     admin_levels_t *v = &g_lv.pub;
     v->m = *r;
@@ -399,6 +485,7 @@ static void levels_result(admin_t *admin, config_t *cfg, const level_report_t *r
             v->to_pct = pct;
             v->applied_db = got;
             v->saved = admin_conf_set(admin, "audio", "capture_pct", val);
+            input_gain_moved(admin, eng, cfg, got);
             bool all = fabsf(got - r->change_db) < 1.0f;
             snprintf(v->note, sizeof v->note, "%s The input gain went from %d to %d (%+.1f dB)%s%s%s", found,
                      v->from_pct, pct, (double)got,
@@ -465,7 +552,7 @@ static void levels_pump(admin_t *admin, engine_t *eng, config_t *cfg, const role
         level_report_t r;
         if (engine_level_poll(eng, &r)) {
             g_lv.measuring = false;
-            levels_result(admin, cfg, &r);
+            levels_result(admin, eng, cfg, &r);
             changed = true;
         } else if (mono_ms() - g_lv.put_at >= 200) {    /* where it is, for the page */
             v->m = r;
@@ -557,11 +644,14 @@ static void log_setup(const config_t *cfg, const role_t *role)
     }
     if (role->rx || role->remote_rx) {
         if (cfg->audio.normalize)
-            log_info("audio: received overs are levelled to %.0f dBFS (at most +%.0f dB)",
-                     cfg->audio.normalize_target_db, cfg->audio.normalize_max_gain_db);
+            log_info("audio: received overs are levelled to %.0f dBFS (at most +%.0f dB), peaks under %.1f dBFS",
+                     cfg->audio.normalize_target_db, cfg->audio.normalize_max_gain_db,
+                     cfg->audio.normalize_peak_db);
         else
             log_info("audio: received audio is passed on at the level it comes in");
     }
+    if (role->rx && !role->sdr && cfg->audio.capture_auto && cfg->audio.capture_pct >= 0)
+        log_info("audio: the input gain goes down by itself when overs clip at the sound card ([audio] capture_auto)");
     if (role->tx) {
         if (cfg->tx.timeout_s > 0)
             log_info("tx: delay %d ms, hang %d ms, time-out after %d s", cfg->tx.delay_ms,
@@ -691,6 +781,7 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
     char  model[96] = "", firmware[48] = "";
     bool  file_input = !strncmp(cfg->audio.alsa_device, "file:", 5);
     const radio_config_t *r = &cfg->radio;
+    g_lv.bench = file_input;
     static refresh_t refresh;
 
     log_info("%s %s starting", role->binary, TAILCHASER_VERSION);
@@ -951,6 +1042,7 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
             break;
         }
         uint64_t now = mono_ms();
+        capture_auto(admin, eng, cfg, role);
         if (admin) {
             bool brx, btx;
             levels_pump(admin, eng, cfg, role);

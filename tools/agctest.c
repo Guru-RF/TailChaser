@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS */
 /* agctest — run the receive normaliser over WAV files, offline.
  *
- *   agctest [-t target_db] [-g max_gain_db] [-o out.wav] file.wav [...]
+ *   agctest [-t target_db] [-g max_gain_db] [-p peak_db] [-o out.wav] file.wav [...]
  *
  * Each file is one over. Prints the level that went in and the level that
  * came out (RMS of the loud frames, dBFS), the gain that was applied on
@@ -45,9 +45,10 @@ int main(int argc, char **argv)
     agc_default_params(&p);
     const char *out = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "t:g:o:")) != -1) {
+    while ((opt = getopt(argc, argv, "t:g:p:o:")) != -1) {
         switch (opt) {
         case 't': p.target_db = (float)atof(optarg); break;
+        case 'p': p.peak_db = (float)atof(optarg); break;
         case 'g': p.max_gain_db = (float)atof(optarg); break;
         case 'o': out = optarg; break;
         default:

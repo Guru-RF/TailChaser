@@ -155,10 +155,12 @@ typedef struct {
     int  capture_pct;       /* sound card input gain, 0..100 (-1 = leave alone): what
                              * that is on a WM8960 and on a TLV320 is in mixer.h   */
     int  playback_pct;      /* sound card output level, 0..100 (-1 = leave alone)   */
+    bool capture_auto;      /* turn capture_pct down when overs clip, and save it   */
     float preamp_db;        /* software gain on received audio, before the normaliser */
     bool  normalize;        /* bring every received over to the same loudness       */
     float normalize_target_db;      /* speech level aimed for, dBFS RMS             */
     float normalize_max_gain_db;    /* never amplify more than this                 */
+    float normalize_peak_db;        /* the ceiling on its peaks, dBFS (-1)          */
     bool  deemphasis;               /* 6 dB/octave down: for discriminator audio    */
     bool  capture, playback;        /* set from the role, not from the file         */
     char tx_record[256];    /* bench test only: write the transmit audio here       */

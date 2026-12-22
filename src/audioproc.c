@@ -14,8 +14,10 @@
 #define AGC_ATTACK        0.35f     /* level follows louder frames: ~50 ms         */
 #define AGC_RELEASE       0.02f     /* ... and quieter ones: ~1 s                  */
 #define AGC_DOWN_DB        3.0f     /* gain steps per 20 ms frame: down fast,      */
-#define AGC_UP_DB          0.25f    /*   up slowly (12 dB/s) — no pumping          */
-#define AGC_KNEE           0.70f    /* soft clip above this share of full scale    */
+#define AGC_UP_DB          0.12f    /*   up slowly (6 dB/s) — no pumping           */
+#define AGC_PAUSE_DB       6.0f    /* this far under the speech level: a pause,    */
+#define AGC_HOLD_MS       1500      /*   until it has lasted this long              */
+#define AGC_KNEE           0.70f    /* soft clip above this share of the ceiling: 3 dB under it */
 
 void agc_default_params(agc_params_t *p)
 {
@@ -25,6 +27,7 @@ void agc_default_params(agc_params_t *p)
     p->target_db   = -20.0f;
     p->max_gain_db = 30.0f;
     p->min_gain_db = -20.0f;
+    p->peak_db     = -1.0f;
 }
 
 void agc_init(agc_t *a, const agc_params_t *p)
@@ -32,11 +35,15 @@ void agc_init(agc_t *a, const agc_params_t *p)
     memset(a, 0, sizeof *a);
     a->p = *p;
     a->applied = 1.0f;
+    float pk = a->p.peak_db > 0.0f ? 0.0f : a->p.peak_db < -12.0f ? -12.0f : a->p.peak_db;
+    a->ceil = powf(10.0f, pk / 20.0f);
+    a->knee = AGC_KNEE * a->ceil;
 }
 
 void agc_begin_over(agc_t *a)
 {
     a->have_level = false;
+    a->quiet_ms = 0;
     a->sum_in_db = a->sum_gain_db = 0.0;
     a->measured = 0;
 }
@@ -138,13 +145,16 @@ float lvl_peak_db(const lvl_t *l)
     return l->peak > 0 ? 20.0f * log10f((float)l->peak / 32768.0f) : -120.0f;
 }
 
-/* Everything above the knee is bent towards full scale, never over it. */
-static inline float soft_clip(float v)
+/* Everything above the knee is bent towards the ceiling, never over it. The
+ * ceiling is under full scale ([audio] normalize_peak_db, -1): the voice codec
+ * on the way to the talkgroup puts back a little of a peak, and a peak sent at
+ * full scale would come out clipped at the other end. */
+static inline float soft_clip(float v, float knee, float ceil)
 {
     float m = fabsf(v);
-    if (m <= AGC_KNEE)
+    if (m <= knee)
         return v;
-    float y = AGC_KNEE + (1.0f - AGC_KNEE) * tanhf((m - AGC_KNEE) / (1.0f - AGC_KNEE));
+    float y = knee + (ceil - knee) * tanhf((m - knee) / (ceil - knee));
     return v < 0 ? -y : y;
 }
 
@@ -177,6 +187,15 @@ void agc_measure(agc_t *a, const int16_t *pcm, int n)
     /* ---- the speech level: the loud frames of this over ---- */
     bool first = false;
     if (frame_db > AGC_FLOOR_DB && (!a->have_level || frame_db > a->level_db - AGC_WINDOW_DB)) {
+        /* A pause between words: frames well under the speech level, for less
+         * than AGC_HOLD_MS. The level and the gain stay where they are: the
+         * noise of a weak station that fills the pause is not pulled up, and
+         * does not breathe with the speech. Quieter for longer is a talker
+         * that has gone quieter, and is followed. */
+        bool low = a->have_level && frame_db < a->level_db - AGC_PAUSE_DB;
+        a->quiet_ms = low ? a->quiet_ms + n * 1000 / a->p.sample_rate : 0;
+        if (low && a->quiet_ms < AGC_HOLD_MS)
+            return;
         if (!a->have_level) {
             a->level_db = frame_db;
             a->have_level = true;
@@ -208,7 +227,7 @@ void agc_apply(agc_t *a, int16_t *pcm, int n)
     float g0 = a->applied, g1 = powf(10.0f, a->gain_db / 20.0f);
     for (int i = 0; i < n; i++) {
         float g = g0 + (g1 - g0) * (float)(i + 1) / (float)n;
-        float v = soft_clip((float)pcm[i] / 32768.0f * g) * 32767.0f;
+        float v = soft_clip((float)pcm[i] / 32768.0f * g, a->knee, a->ceil) * 32767.0f;
         pcm[i] = (int16_t)lrintf(v);
     }
     a->applied = g1;

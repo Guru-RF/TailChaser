@@ -184,8 +184,8 @@ records, for every opening, what the gate would have done.
   `lookback_ms` before the detection, so it reaches the talkgroup up to that
   much behind, start to end. When the talker unkeys, that much audio is still
   to come. A simplex node sends it (`tail_silence = false`): the over arrives
-  whole. A repeater's receiver drops it and ends the over at once
-  (`tail_silence = true`, the default there), and the repeater drops what its
+  whole. A repeater, and a repeater's receiver, drop it and end the over at
+  once (`tail_silence = true`, the default there), and the repeater drops what its
   transmitter still had waiting: the talker listens to the output from the
   moment they unkey, and would hear the end of their own over come back. The
   price is the end of that first over, by the delay it had.

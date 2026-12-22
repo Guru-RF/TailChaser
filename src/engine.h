@@ -92,6 +92,15 @@ void engine_set_tx_level(engine_t *e, float level_db);
 void engine_set_block(engine_t *e, bool rx, bool tx);
 /* Nothing on the air, nothing being received: the moment for a restart. */
 bool engine_idle(const engine_t *e);
+
+/* [audio] capture_auto. Not 0: that many of the last 10 overs on this node's
+ * own receiver clipped at the sound card, and the receiver is quiet now — the
+ * input gain should go down. engine_input_moved(): it has (by db, which may be
+ * 0 when it cannot go further), and the thresholds in dBFS in the
+ * configuration (gate, tone squelch, noise signal meter) moved with it; the
+ * count starts again. */
+int  engine_input_hot(const engine_t *e);
+void engine_input_moved(engine_t *e, float db);
 /* Play the next spoken announcement now (SIGUSR2): to hear what it sounds like. */
 void engine_announce_now(engine_t *e);
 /* Send what a listener elsewhere hears before this repeater comes in from the

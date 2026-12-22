@@ -28,6 +28,11 @@
 #define NET_LOOK      5         /* frames the talkgroup normaliser looks ahead: 100 ms */
 #define MAX_DECODE    1920      /* 120 ms: the longest Opus packet                    */
 #define RPTQ_FRAMES   150       /* 3 s of received audio waiting for the transmitter  */
+#define IN_CLIP       32000     /* a sample this close to full scale: the input clipped */
+#define IN_CLIP_MIN   8         /* ...this many in an over: it came in too hot          */
+#define IN_HOT_DB   -20.0f      /* ...when its speech was this loud: not clicks or a tail */
+#define IN_HOT_OF     10        /* the last this many overs are looked at,             */
+#define IN_HOT_N      3         /*   and this many of them too hot: turn the input down */
 
 typedef enum { TX_OFF = 0, TX_DELAY, TX_ON, TX_TAIL } tx_state_t;
 
@@ -137,6 +142,11 @@ struct engine {
     bool     calltest_due;              /* the Morse of our own call was asked for (SIGRTMIN+1) */
     bool     test_due;                  /* a test transmission was asked for (SIGUSR1) */
     level_t  level;                     /* the input level is being measured (level.h) */
+    long     in_clip;                   /* samples at full scale in this opening/over  */
+    bool     in_open;
+    uint8_t  in_hot[IN_HOT_OF];         /* the last overs: 1 = it clipped              */
+    int      in_hot_pos, in_hot_n;
+    bool     in_hot_due;                /* [audio] capture_auto: the input should go down */
     bool     level_on, level_ended;
     uint64_t beep_at;
     uint64_t busy_since;        /* the transmitter has had something to send
@@ -589,6 +599,26 @@ void engine_set_block(engine_t *e, bool rx, bool tx)
 bool engine_idle(const engine_t *e)
 {
     return e->tx == TX_OFF && !e->cos_open && !e->net_active && !e->local_over;
+}
+
+int engine_input_hot(const engine_t *e)
+{
+    return e->in_hot_due && !e->cos_open && !e->local_over ? e->in_hot_n : 0;
+}
+
+void engine_input_moved(engine_t *e, float db)
+{
+    /* main.c has moved the thresholds in the configuration already: the gate
+     * and the tone squelch get them; the noise signal meter reads them live */
+    e->gate.p.vad.min_level_db = e->cfg->gate.vad.min_level_db;
+    e->gate.vad.p.min_level_db = e->cfg->gate.vad.min_level_db;
+    if (e->ctcss_on)
+        e->ctcss.p.min_level_db = e->cfg->ctcss.min_level_db;
+    memset(e->in_hot, 0, sizeof e->in_hot);
+    e->in_hot_due = false;
+    e->in_hot_n = 0;
+    if (db != 0.0f)
+        log_debug("rx: the input moved %+.1f dB — the levels it is judged by moved with it", (double)db);
 }
 
 void engine_test_tx(engine_t *e)
@@ -1305,6 +1335,31 @@ static void rx_over_end(engine_t *e)
     if (e->uplink)
         nettrx_squelch(e->uplink, false, siglev_now(e));
     e->local_over = false;
+    if (e->role->rx && !e->role->sdr) {
+        /* Did this over come in too hot? It clipped, and its speech was loud.
+         * Full-scale samples under quiet speech are clicks or the noise burst
+         * of the squelch tail: a lower input would only make the speech
+         * quieter. Over the last IN_HOT_OF overs, the main loop is told when
+         * IN_HOT_N of them were hot ([audio] capture_auto). */
+        float sp_db, sp_gain;
+        bool have = agc_over_stats(&e->agc, &sp_db, &sp_gain);
+        bool hot = e->in_clip >= IN_CLIP_MIN && (!have || sp_db >= IN_HOT_DB);
+        if (hot)
+            log_info("rx: the input clipped in this over (%ld samples at full scale)", e->in_clip);
+        else if (e->in_clip >= IN_CLIP_MIN)
+            log_info("rx: %ld samples at full scale in this over, but its speech was at %.0f dBFS: "
+                     "clicks or the squelch tail, the input is not too hot", e->in_clip, (double)sp_db);
+        e->in_hot[e->in_hot_pos] = hot;
+        e->in_hot_pos = (e->in_hot_pos + 1) % IN_HOT_OF;
+        int n = 0;
+        for (int i = 0; i < IN_HOT_OF; i++)
+            n += e->in_hot[i];
+        if (n >= IN_HOT_N) {
+            e->in_hot_due = true;
+            e->in_hot_n = n;
+        }
+        e->in_clip = 0;
+    }
     if (e->role->repeater && e->cfg->gate.tail_silence) {
         /* The station has unkeyed and listens to the output. The transmitter
          * runs behind its receiver (the carrier's delay, the queue, the sound
@@ -2047,6 +2102,16 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
             else
                 log_debug("radio: squelch %s", cos ? "open" : "closed");
         }
+        /* Samples at full scale, as the sound card gave them: an opening that
+         * does not continue an over starts the count again (rx_over_end). */
+        if (whole && cos) {
+            if (!e->in_open && !e->local_over)
+                e->in_clip = 0;
+            for (int i = 0; i < f->n; i++)
+                if (f->pcm[i] >= IN_CLIP || f->pcm[i] <= -IN_CLIP)
+                    e->in_clip++;
+        }
+        e->in_open = cos;
         /* no RSSI from this receiver: how quiet its noise is says how strong */
         if (e->noise_on && cos && e->noise.have) {
             int v = (int)lrintf(noisemeter_siglev(e->noise.db, e->cfg->siglev.noise_open_db,
@@ -2277,6 +2342,7 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
     ap.sample_rate = cfg->audio.sample_rate;
     ap.target_db   = cfg->audio.normalize_target_db;
     ap.max_gain_db = cfg->audio.normalize_max_gain_db;
+    ap.peak_db     = cfg->audio.normalize_peak_db;
     agc_init(&e->agc, &ap);
     ap.enabled     = cfg->tx.normalize;
     ap.max_gain_db = cfg->tx.normalize_max_gain_db;

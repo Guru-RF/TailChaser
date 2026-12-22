@@ -300,6 +300,9 @@ deemphasis    = false      # true = audio straight from a discriminator: bring t
 normalize     = true
 normalize_target_db   = -20   # the level speech is brought to (dBFS RMS)
 normalize_max_gain_db = 30    # a weak station is amplified by this much at most
+normalize_peak_db     = -1    # no peak above this (dBFS): from 3 dB under it peaks
+                              #   are rounded off. Under full scale, because the
+                              #   voice codec to the talkgroup puts a little back.
 preamp_db     = 0          # fixed software gain before the normaliser
 buffer_periods = 4         # sound card buffer, in 20 ms periods (2..16)
 

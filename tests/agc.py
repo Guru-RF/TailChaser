@@ -7,8 +7,12 @@
 The same talker at five very different levels — a station with hardly any
 deviation up to one that overdrives the receiver — must come out of the
 normaliser equally loud, without clipping, and noise alone must not be blown
-up to speech level in an instant.
+up to speech level in an instant. No peak comes above the ceiling
+([audio] normalize_peak_db, -1 dBFS). A noisy station that pauses between its
+words: the noise in the pauses is not pulled up ("breathing").
 """
+import math
+import wave
 import os
 import re
 import subprocess
@@ -17,6 +21,13 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from e2e_receiver import noise, voice, write_wav   # noqa: E402
+
+
+def dbfs(peak):
+    return 20 * math.log10(max(peak, 1) / 32768.0)
+
+
+CEIL = 32767 * 10 ** (-1 / 20)       # the default ceiling, -1 dBFS
 
 LINE = re.compile(r"in\s+(-?[\d.]+)\s+out\s+(-?[\d.]+)\s+settled\s+(-?[\d.]+) dBFS\s+gain\s+([+-]?[\d.]+) dB\s+peak\s+(\d+)")
 
@@ -54,20 +65,55 @@ def main():
     check(max(settled) - min(settled) <= 3.0,
           f"...and within {max(settled) - min(settled):.1f} dB of each other coming out (3 dB allowed)")
     check(all(abs(s + 20.0) <= 3.0 for s in settled), "every one of them ends up at the -20 dBFS target (±3 dB)")
-    check(all(r[4] < 32767 for r in results.values()), "nothing reaches full scale: no clipping")
+    hi = max(r[4] for r in results.values())
+    check(hi <= CEIL + 1, f"no peak above -1 dBFS: no clipping, here or after the voice codec ({dbfs(hi):.2f} dBFS)")
 
     # the first second of an over: the gain of the over before it is the starting point
     two = run(exe, f"{tmp}/loud.wav", f"{tmp}/quiet.wav")
     check(abs(two[1][2] + 20.0) <= 3.0, f"a quiet station right after a loud one is brought up as well ({two[1][2]:.1f} dBFS)")
     two = run(exe, f"{tmp}/quiet.wav", f"{tmp}/loud.wav")
-    check(two[1][4] < 32767 and abs(two[1][2] + 20.0) <= 3.0,
-          f"a loud station right after a quiet one is taken down at once, without clipping (peak {int(two[1][4])})")
+    # (the gain of the quiet one, about +25 dB, meets an overdriven station: the soft clip catches it)
+    two = run(exe, f"{tmp}/quiet.wav", f"{tmp}/overdriven.wav")
+    check(dbfs(two[1][4]) > -3.0 and two[1][4] <= CEIL + 1 and abs(two[1][2] + 20.0) <= 3.0,
+          f"an overdriven station right after a quiet one is taken down at once, its first peaks "
+          f"rounded off under the ceiling ({dbfs(two[1][4]):.2f} dBFS, -1 allowed)")
+    r = run(exe, "-p", "-3", f"{tmp}/quiet.wav", f"{tmp}/overdriven.wav")[1]
+    check(-4.0 < dbfs(r[4]) <= -3.0 + 0.01, f"another ceiling is honoured: peaks at {dbfs(r[4]):.2f} dBFS for -3")
 
     # limits
     r = run(exe, "-g", "6", f"{tmp}/whisper.wav")[0]
     check(r[3] <= 6.2, f"max gain is respected: +{r[3]:.1f} dB with a 6 dB limit")
     r = run(exe, "-t", "-26", f"{tmp}/normal.wav")[0]
     check(abs(r[2] + 26.0) <= 3.0, f"another target is honoured: {r[2]:.1f} dBFS for -26")
+
+    # a noisy station, with pauses between its words: the gain holds through a pause
+    fs, word, gap = 16000, 0.7, 0.5
+    talk = voice(word)
+    tt = max(abs(x) for x in talk)
+    sig = []
+    for i in range(7):
+        sig += [x * 0.3 / tt for x in talk] + [0.0] * int(gap * fs)
+    hiss = noise(len(sig) / fs, 0.012)
+    sig = [a + b for a, b in zip(sig, hiss)]
+    write_wav(f"{tmp}/pauses.wav", sig)
+    run(exe, "-o", f"{tmp}/pauses-out.wav", f"{tmp}/pauses.wav")
+    with wave.open(f"{tmp}/pauses-out.wav") as w:
+        raw = w.readframes(w.getnframes())
+    out = [int.from_bytes(raw[i:i + 2], "little", signed=True) / 32768 for i in range(0, len(raw), 2)]
+
+    def rms_db(x, a, b):
+        seg = x[int(a * fs):int(b * fs)]
+        return 10 * math.log10(sum(v * v for v in seg) / len(seg) + 1e-12)
+
+    swing = []
+    for i in range(2, 7):                       # after the first two words: settled
+        t0 = i * (word + gap)
+        w_in, w_out = rms_db(sig, t0, t0 + word), rms_db(out, t0, t0 + word)
+        p_in, p_out = rms_db(sig, t0 + word + 0.3, t0 + word + 0.45), rms_db(out, t0 + word + 0.3, t0 + word + 0.45)
+        swing.append((p_out - w_out) - (p_in - w_in))
+    check(max(swing) <= 1.0,
+          f"a noisy station's pauses: the noise is not pulled up between the words "
+          f"({max(swing):+.1f} dB at most against the speech, 1 dB allowed)")
 
     # noise below the floor is left alone
     write_wav(f"{tmp}/hiss.wav", noise(3.0, 0.0002))

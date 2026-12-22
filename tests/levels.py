@@ -10,6 +10,11 @@ a voice, and nothing at all. The node runs on a file, so there is no sound
 card to set: the gain it works out is on the scale of a WM8960, and it is
 looked for in the answer and in the configuration file. The output level and
 the test transmission are looked for in the recording of what would be sent.
+
+[audio] capture_auto: overs that clip at the sound card, one after the other;
+and quiet overs with only a burst at full scale (a squelch tail), which do not count.
+On the third the input gain goes 2 dB down by itself, and the levels in dBFS
+the receiver is judged by move with it, in the configuration too.
 """
 import math
 import os
@@ -276,6 +281,63 @@ def main():
         check(len(rec.bursts) == 2 and all(1.8 < b - a < 3.2 for a, b in rec.bursts)
               and abs(20 * math.log10(peaks[1] / peaks[0]) + 6.0) < 0.3,
               "the change is on the air at once: the second test transmission is 6 dB under the first, without a restart")
+
+        # ---- [audio] capture_auto: overs that keep clipping ----
+        write_wav(f"{tmp}/hot.wav", [max(-1.0, min(1.0, x * 40 * right)) for x in talk[:int(1.2 * 16000)]])
+        write_wav(f"{tmp}/fine.wav", [x * right for x in talk[:int(1.2 * 16000)]])
+        hot, fine = f"{tmp}/hot.wav", f"{tmp}/fine.wav"
+        overs = f"{fine},{hot},{hot},{hot},{hot}"     # each 1.2 s, with 3 s of closed squelch after it
+        meter = "[siglev]\nmode = noise\nnoise_open_db = -30\nnoise_full_db = -60\n"
+        n = Node(exe, tmp, "auto", overs, meter)
+        n.at(15.4)                              # the third hot over has ended (14.8 s)
+        log, text = open(n.log).read(), n.conf_text()
+        to = 50
+        for line in log.splitlines():
+            if "input gain 50 -> " in line:
+                to = int(line.split("input gain 50 -> ")[1].split()[0])
+        got = wm8960_db(to) - wm8960_db(50)
+        check("the input gain goes down by itself" in log and log.count("the input clipped in this over") == 3
+              and "the input clipped on 3 of the last 10 overs" in log and to < 50 and -2.3 < got < -1.4,
+              f"three overs that clip: the input gain goes down by itself, 50 to {to} ({got:+.2f} dB)")
+        code, r = n.c.call("/admin/api/levels")
+        check(f"\ncapture_pct   = {to}\n" in text and r["capture_pct"] == to,
+              "...it is saved as [audio] capture_pct, and the Levels page shows it")
+        def val(sec, key):
+            body = text.split(f"[{sec}]")[1].split("\n[")[0]
+            return float(body.split(f"\n{key}")[1].split("=")[1].split()[0])
+        check(abs(val("gate", "min_level_db") - (-50 + got)) < 0.06 and abs(val("siglev", "noise_open_db") - (-30 + got)) < 0.06
+              and abs(val("siglev", "noise_full_db") - (-60 + got)) < 0.06,
+              f"...and what the receiver is judged by moved with it: [gate] min_level_db {val('gate', 'min_level_db')}, "
+              f"[siglev] {val('siglev', 'noise_open_db')} / {val('siglev', 'noise_full_db')}")
+        n.at(19.6)                              # ...and the fourth (19.0 s)
+        log = open(n.log).read()
+        n.stop()
+        check(log.count("the input clipped in this over") == 4 and log.count("of the last 10 overs") == 1,
+              "the fourth hot over: no second step (the count starts again, and at most one step in 10 minutes)")
+
+        n = Node(exe, tmp, "manual", overs, "capture_auto = false")
+        n.at(15.4)
+        log, text = open(n.log).read(), n.conf_text()
+        n.stop()
+        check("the input clipped in this over" in log and "of the last 10 overs" not in log
+              and "capture_pct   = 50 " in text and "goes down by itself" not in log,
+              "[audio] capture_auto = false: the same overs, and the gain is left as it is")
+
+        # quiet speech with a few clicks at full scale in it (or a squelch tail's
+        # burst): the input is not too hot, and stays where it is
+        sig = [x * right * 0.3 for x in talk[:int(1.2 * 16000)]]
+        for at in (4000, 9000, 14000):
+            for i in range(20):
+                sig[at + i] = 1.0 if (i // 3) % 2 else -1.0
+        write_wav(f"{tmp}/clicks.wav", sig)
+        clicks = f"{tmp}/clicks.wav"
+        n = Node(exe, tmp, "clicks", f"{clicks},{clicks},{clicks},{clicks}", meter)
+        n.at(15.4)
+        log, text = open(n.log).read(), n.conf_text()
+        n.stop()
+        check(log.count("the squelch tail, the input is not too hot") >= 3 and "the input clipped in this over" not in log
+              and "of the last 10 overs" not in log and "capture_pct   = 50 " in text,
+              "quiet speech with clicks at full scale in it: not counted as a hot over, the gain is left as it is")
     finally:
         for node in NODES:
             if node.proc.poll() is None:
