@@ -163,6 +163,7 @@ struct engine {
     struct tag *tag;                    /* the callsign tag; the audio thread adds it */
     char        tag_own[32];            /* this station, for an over on its own input */
     txshape_t   shape;
+    txcomp_t    comp;                   /* [tx] compress: on the speech only     */
     void      (*unkey_hook)(void *);
     void       *unkey_ctx;
 
@@ -355,6 +356,8 @@ static void unkey(engine_t *e)
     ptt(e, false);
     uint64_t ms = e->t_ms - e->tx_since;
     e->tx = TX_OFF;
+    txshape_reset(&e->shape);           /* the next transmission starts clean */
+    txcomp_reset(&e->comp);
     e->tx_total_ms += (unsigned long)ms;
     log_info("tx: off after %.1f s", (double)ms / 1000.0);
     if (e->unkey_hook)
@@ -826,6 +829,8 @@ static void feed(engine_t *e)
             e->net_fed_at = e->t_ms;
             have = true;
         }
+        if (have)                       /* speech: Morse, beeps and test tones are not compressed */
+            txcomp_process(&e->comp, out, e->frame);
         if (e->clip) {
             const int16_t *c = e->clip + e->clip_pos;
             /* somebody is talking: the Morse or the announcement goes under
@@ -1376,8 +1381,9 @@ static void rx_over_end(engine_t *e)
     e->rpt_lockout = false;
     float in_db, gain_db;
     if (agc_over_stats(&e->agc, &in_db, &gain_db))
-        log_info("rx: normaliser — %.0f dBFS in, %+.0f dB, %.0f dBFS out (peak %.0f)", (double)in_db,
-                 (double)gain_db, (double)lvl_db(&e->rx_lvl), (double)lvl_peak_db(&e->rx_lvl));
+        log_info("rx: normaliser — speech %.0f dBFS in, %+.0f dB, %.0f dBFS out; "
+                 "%.0f dBFS on average with the pauses (peak %.0f)", (double)in_db, (double)gain_db,
+                 (double)(in_db + gain_db), (double)lvl_db(&e->rx_lvl), (double)lvl_peak_db(&e->rx_lvl));
     tg_touch(e);
 }
 
@@ -2348,6 +2354,10 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
     ap.max_gain_db = cfg->tx.normalize_max_gain_db;
     agc_init(&e->net_agc, &ap);
     txshape_init(&e->shape, cfg->audio.sample_rate, cfg->tx.preemphasis, cfg->tx.limit_db);
+    if (cfg->tx.compress || cfg->tx.limit_emphasis)
+        txshape_ahead(&e->shape, cfg->audio.sample_rate, cfg->tx.limit_emphasis);
+    txcomp_init(&e->comp, cfg->audio.sample_rate, cfg->tx.compress ? cfg->tx.compress_ratio : 1.0f,
+                cfg->tx.compress_threshold_db, cfg->tx.compress_makeup_db);
 
     e->netq  = malloc(sizeof(int16_t) * (size_t)NETQ_FRAMES * (size_t)e->frame);
     e->rptq  = malloc(sizeof(int16_t) * (size_t)RPTQ_FRAMES * (size_t)e->frame);

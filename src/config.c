@@ -82,6 +82,9 @@ void config_defaults(config_t *cfg, const role_t *role)
     cfg->ctcss.close_ms     = 160;
     cfg->ctcss.highpass     = true;
     cfg->tx.test_s        = 10;
+    cfg->tx.compress_ratio        = 2.0f;
+    cfg->tx.compress_threshold_db = -10.0f;
+    cfg->tx.compress_makeup_db    = 3.0f;
     cfg->tx.test_level_db = -20.0f;
 
     cfg->ident.interval_min = 60;
@@ -690,6 +693,11 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         if (!strcmp(key, "duck_db"))       FLT(cfg->tx.duck_db);
         if (!strcmp(key, "preemphasis"))   BOOL(cfg->tx.preemphasis);
         if (!strcmp(key, "limit_db"))      FLT(cfg->tx.limit_db);
+        if (!strcmp(key, "limit_emphasis")) BOOL(cfg->tx.limit_emphasis);
+        if (!strcmp(key, "compress"))      BOOL(cfg->tx.compress);
+        if (!strcmp(key, "compress_ratio")) FLT(cfg->tx.compress_ratio);
+        if (!strcmp(key, "compress_threshold_db")) FLT(cfg->tx.compress_threshold_db);
+        if (!strcmp(key, "compress_makeup_db"))    FLT(cfg->tx.compress_makeup_db);
         if (!strcmp(key, "test_s"))        INT(cfg->tx.test_s);
         if (!strcmp(key, "test_level_db")) FLT(cfg->tx.test_level_db);
     } else if (!strcmp(sec, "ident")) {
@@ -1044,6 +1052,12 @@ int config_validate(const config_t *cfg, const role_t *role)
             FAIL("config: [tx] test_level_db must be -40..0 (dBFS)");
         if (t->limit_db > 0.0f || t->limit_db < -30.0f)
             FAIL("config: [tx] limit_db must be -30..0 (dBFS)");
+        if (t->compress_ratio < 1.0f || t->compress_ratio > 10.0f)
+            FAIL("config: [tx] compress_ratio must be 1..10");
+        if (t->compress_threshold_db < -40.0f || t->compress_threshold_db > 0.0f)
+            FAIL("config: [tx] compress_threshold_db must be -40..0 (dBFS)");
+        if (t->compress_makeup_db < 0.0f || t->compress_makeup_db > 12.0f)
+            FAIL("config: [tx] compress_makeup_db must be 0..12 (dB)");
 
         const ident_config_t *id = &cfg->ident;
         if (id->hang_ms < -1 || id->hang_ms > 30000)

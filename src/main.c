@@ -661,6 +661,13 @@ static void log_setup(const config_t *cfg, const role_t *role)
                      cfg->tx.delay_ms, cfg->tx.hang_ms);
         if (cfg->tx.preemphasis)
             log_info("tx: pre-emphasis in software, limiter at %.0f dBFS", cfg->tx.limit_db);
+        if (cfg->tx.compress)
+            log_info("tx: speech compressed %.1f:1 above %.0f dBFS, then %+.1f dB ([tx] compress)",
+                     (double)cfg->tx.compress_ratio, (double)cfg->tx.compress_threshold_db,
+                     (double)cfg->tx.compress_makeup_db);
+        if (cfg->tx.compress || cfg->tx.limit_emphasis)
+            log_info("tx: look-ahead limiter at %.1f dBFS%s", (double)cfg->tx.limit_db,
+                     cfg->tx.limit_emphasis ? ", for the audio as the radio's pre-emphasis makes it" : "");
         if (cfg->ident.interval_min > 0)
             log_info("ident: %s in Morse every %d min on the clock (%d wpm, %d Hz, %.0f dBFS)",
                      cfg->ident.callsign, cfg->ident.interval_min, cfg->ident.wpm,

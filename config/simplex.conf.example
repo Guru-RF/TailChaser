@@ -197,6 +197,21 @@ preemphasis   = false      # true = 6 dB/octave pre-emphasis in software, for a 
                            # own pre-emphasis is bypassed (filter_emphasis = 1)
 limit_db      = 0          # Ceiling on what goes to the modulator, in dBFS (e.g. -3).
                            # 0 = no limiter.
+limit_emphasis = false     # true = the radio makes its own pre-emphasis (an SA818 with
+                           #   filter_emphasis on, most repeater radios), and limit_db
+                           #   holds for the audio as it makes it: a sibilant at 3 kHz
+                           #   comes out 9 dB higher than at 1 kHz. A look-ahead limiter
+                           #   (5 ms) turns the gain down just before such a peak.
+compress      = false      # true = the speech is compressed before it goes out: its
+                           #   loud parts are turned down and the whole comes up again,
+                           #   so it sounds louder ("more punch") at the same peak
+                           #   deviation. Not Morse, beeps or the test tones. Uses the
+                           #   look-ahead limiter too.
+compress_ratio = 2         # above the threshold, 2 dB in gives 1 dB out
+compress_threshold_db = -10  # envelope level where it starts, on speech that the
+                           #   normaliser brought to -20 dBFS (before level_db)
+compress_makeup_db = 3     # everything comes up by this afterwards: about this much
+                           #   louder, at the same peaks
 test_s        = 10         # A test transmission, for setting the deviation:
 test_level_db = -20        #   sudo systemctl kill -s USR1 tailchaser-<role>
                            # sends 1000 Hz, then 700 + 1900 Hz, half of test_s each,

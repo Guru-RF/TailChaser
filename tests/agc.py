@@ -10,6 +10,10 @@ normaliser equally loud, without clipping, and noise alone must not be blown
 up to speech level in an instant. No peak comes above the ceiling
 ([audio] normalize_peak_db, -1 dBFS). A noisy station that pauses between its
 words: the noise in the pauses is not pulled up ("breathing").
+
+What the transmitter does after it ([tx] compress, the look-ahead limiter):
+compressed speech is louder at the same peaks, and with [tx] limit_emphasis
+its peaks stay under the ceiling also as the radio's pre-emphasis makes them.
 """
 import math
 import wave
@@ -114,6 +118,39 @@ def main():
     check(max(swing) <= 1.0,
           f"a noisy station's pauses: the noise is not pulled up between the words "
           f"({max(swing):+.1f} dB at most against the speech, 1 dB allowed)")
+
+    # ---- the transmitter: the compressor and the look-ahead limiter ----
+    def load(path):
+        with wave.open(path) as w:
+            raw = w.readframes(w.getnframes())
+        return [int.from_bytes(raw[i:i + 2], "little", signed=True) / 32768 for i in range(0, len(raw), 2)]
+
+    a = math.exp(-2 * math.pi * 300 / 16000)
+    norm = 1 / math.sqrt(1 + a * a - 2 * a * math.cos(2 * math.pi * 1000 / 16000))
+
+    def measure(args):
+        run(exe, "-t", "-20", *args, "-o", f"{tmp}/tx-out.wav", f"{tmp}/tx.wav")
+        x = load(f"{tmp}/tx-out.wav")
+        fr = 320
+        e = [sum(v * v for v in x[o:o + fr]) / fr for o in range(0, len(x) - fr, fr)]
+        loud = [v for v in e if v >= max(e) / 63]
+        speech = 10 * math.log10(sum(loud) / len(loud))
+        peak = 20 * math.log10(max(abs(v) for v in x))
+        emph = 20 * math.log10(max(abs((x[i] - a * x[i - 1]) * norm) for i in range(1, len(x))))
+        return speech, peak, emph
+
+    talk = voice(8.0)
+    tt = max(abs(x) for x in talk)
+    write_wav(f"{tmp}/tx.wav", [x * 0.5 / tt + n for x, n in zip(talk, noise(8.0, 0.002))])
+    plain = measure(["-l", "-3"])
+    comp = measure(["-c", "2,-10,3", "-l", "-3"])
+    emph = measure(["-c", "2,-10,3", "-l", "-3,e"])
+    check(comp[0] - plain[0] >= 2.0 and comp[1] <= -3.0 + 0.05,
+          f"[tx] compress 2:1 above -10 dBFS, +3 dB: speech {comp[0] - plain[0]:+.1f} dB louder "
+          f"({plain[0]:.1f} -> {comp[0]:.1f} dBFS), its peaks still under the -3 dBFS ceiling ({comp[1]:.1f})")
+    check(comp[2] > -3.0 and emph[2] <= -3.0 + 0.15 and emph[0] - comp[0] > -0.5,
+          f"[tx] limit_emphasis: as the radio's pre-emphasis makes it the peaks went {comp[2]:.1f} dBFS, "
+          f"now {emph[2]:.1f} (ceiling -3), the speech as loud ({emph[0]:.1f} dBFS)")
 
     # noise below the floor is left alone
     write_wav(f"{tmp}/hiss.wav", noise(3.0, 0.0002))

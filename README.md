@@ -137,7 +137,7 @@ The other tools:
 |---|---|
 | **Test transmission** — `sudo systemctl kill -s USR1 tailchaser-<role>` | Keys up without the network and sends 1000 Hz, then 700 + 1900 Hz, at a known level (`[tx] test_s`, `test_level_db`). Something exact to measure. |
 | **`tools/sdrmon.py`** — listens on an OpenWebRX receiver | Tunes your repeater and reference repeaters in turns and prints, for each: speech level, peaks, bass/mid/treble balance, CTCSS tone. For the test transmission: level, harmonics (over-deviation shows as distortion), and whether 1900 Hz comes back as loud as 700 Hz (pre-emphasis). |
-| **Level in the log** — every over | `net: … [level −15 dBFS, peak −1]` for talkgroup audio and `rx: normaliser — −24 dBFS in, +8 dB, −16 dBFS out` for a station on the input: one number to compare the two paths with. |
+| **Level in the log** — every over | `net: … [level −15 dBFS, peak −1]` for talkgroup audio and `rx: normaliser — speech −24 dBFS in, +4 dB, −20 dBFS out; −25 dBFS on average with the pauses` for a station on the input. "Speech" counts the loud parts of the over only, as the normaliser does; the average with the pauses is the one number to compare with the `net:` level. |
 | **`ctcsstest`** — on a recording of the receiver | Whether the tone squelch would open, the tone's level and margin, and the two numbers the noise signal meter needs. |
 | **`agctest`, `gatetest`, `vadtest`** — on recordings | What the normaliser and the gate would have done with real overs, before changing a live repeater. |
 | **Status page / `status.json`** | Live: receive level, tone level and margin, noise level, normaliser gain, S-meter. |
@@ -263,6 +263,17 @@ settings again after every transmission, for a module that loses them next to
 a PA. `[tx] preemphasis = true` does the 6 dB/octave pre-emphasis in software
 for a module whose own is bypassed; `limit_db` puts a ceiling on what goes to
 the modulator.
+
+**More punch on the air** (`[tx] compress`, off): the speech that is
+transmitted goes through a compressor, 2:1 above -10 dBFS (on speech the
+normaliser brought to -20) and then 3 dB up. Its loud parts come down, the
+rest comes up: about 3 dB louder at the same peak deviation. A look-ahead
+limiter (5 ms) then holds the peaks under `limit_db` by turning the gain down
+just before a peak, not by clipping it. With `[tx] limit_emphasis = true` it
+measures them as the radio's own pre-emphasis will make them, so that a
+sibilant does not over-deviate. Morse, beeps and the test tones are not
+compressed: the test transmission still measures the deviation as it is.
+`agctest -c 2,-10,3 -l -3,e` does the same to a WAV file.
 
 `[radio] type = none` is for a radio that needs no programming — only its
 audio and its squelch / PTT lines are used.

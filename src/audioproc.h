@@ -10,10 +10,17 @@
  *              is brought to the same speech level, so that all repeaters on a
  *              reflector sound equally loud.
  *
+ *   txcomp_t   a compressor for the speech that is transmitted: its loud
+ *              parts are turned down and the whole is brought up again, so
+ *              that speech sounds louder at the same peak deviation.
+ *
  *   txshape_t  the last step before the transmitter's sound card: optional
  *              6 dB/octave pre-emphasis (for a radio whose own pre-emphasis is
  *              bypassed) and a limiter, so that nothing drives the modulator
- *              harder than `limit_db`.
+ *              harder than `limit_db`. The limiter is a soft clip, or a
+ *              look-ahead limiter that turns the gain down just before a peak
+ *              and can measure the peaks as the radio's pre-emphasis will
+ *              make them.
  */
 #ifndef TAILCHASER_AUDIOPROC_H
 #define TAILCHASER_AUDIOPROC_H
@@ -105,14 +112,43 @@ float lvl_peak_db(const lvl_t *l);
 
 /* ---- the transmit shaper ---- */
 
+#define TXSHAPE_AHEAD 80         /* look-ahead: 5 ms at 16 kHz */
+
 typedef struct {
     bool  preemphasis;
     float limit;            /* linear ceiling, 0..1 */
     float a, norm;          /* pre-emphasis coefficient and its 1 kHz normalisation */
     float x1;
+    /* the look-ahead limiter */
+    bool  ahead;            /* in place of the soft clip                           */
+    bool  emph;             /* peaks measured after a pre-emphasis (the radio's)   */
+    float d1;               /* that pre-emphasis' last input                       */
+    float buf[TXSHAPE_AHEAD], need[TXSHAPE_AHEAD];   /* delay line, gain each needs */
+    int   pos;
+    float g, att, rel;      /* the gain, and how fast it goes down / back up       */
 } txshape_t;
 
 void txshape_init(txshape_t *t, int sample_rate, bool preemphasis, float limit_db);
+/* The look-ahead limiter in place of the soft clip; emph = the radio makes its
+ * own pre-emphasis, and the ceiling holds for the audio as it makes it (at
+ * 1 kHz the same as without). Adds TXSHAPE_AHEAD samples of delay. */
+void txshape_ahead(txshape_t *t, int sample_rate, bool emph);
 void txshape_process(txshape_t *t, int16_t *pcm, int n);
+void txshape_reset(txshape_t *t);   /* the transmitter is off: forget the delay line */
+
+/* ---- the transmit compressor ---- */
+
+typedef struct {
+    bool  on;
+    float thr_db;           /* above this envelope level the gain goes down...      */
+    float slope;            /* ...by this much per dB (1 - 1/ratio)                 */
+    float makeup_db;        /* and everything comes up by this                      */
+    float att, rel;         /* the envelope: 5 ms up, 150 ms down                   */
+    float env;
+} txcomp_t;
+
+void txcomp_init(txcomp_t *c, int sample_rate, float ratio, float threshold_db, float makeup_db);
+void txcomp_process(txcomp_t *c, int16_t *pcm, int n);
+void txcomp_reset(txcomp_t *c);
 
 #endif /* TAILCHASER_AUDIOPROC_H */

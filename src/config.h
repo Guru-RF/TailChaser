@@ -259,6 +259,12 @@ typedef struct {
     bool  preemphasis;      /* 6 dB/octave in software: for a radio whose own
                              * pre-emphasis is bypassed                             */
     float limit_db;         /* nothing louder than this reaches the radio (dBFS)   */
+    bool  limit_emphasis;   /* the radio makes its own pre-emphasis: limit_db holds
+                             * for the audio as it will make it (look-ahead limiter) */
+    bool  compress;         /* the speech is compressed: more punch, same peaks     */
+    float compress_ratio;           /* above the threshold, N dB in gives 1 dB out  */
+    float compress_threshold_db;    /* envelope level where it starts (dBFS)        */
+    float compress_makeup_db;       /* everything is brought up by this afterwards  */
     int   test_s;           /* SIGUSR1: a test transmission this long             */
     float test_level_db;    /* ...its tones at this peak level (dBFS)             */
 } tx_config_t;

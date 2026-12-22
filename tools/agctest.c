@@ -2,6 +2,11 @@
 /* agctest — run the receive normaliser over WAV files, offline.
  *
  *   agctest [-t target_db] [-g max_gain_db] [-p peak_db] [-o out.wav] file.wav [...]
+ *   agctest ... -c ratio,threshold_db,makeup_db -l limit_db[,e] ...
+ *
+ * -c and -l run what the transmitter does after it: the compressor ([tx]
+ * compress) and the look-ahead limiter at limit_db (",e": for the audio as
+ * the radio's pre-emphasis makes it, [tx] limit_emphasis).
  *
  * Each file is one over. Prints the level that went in and the level that
  * came out (RMS of the loud frames, dBFS), the gain that was applied on
@@ -13,6 +18,7 @@
 #include "wav.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,9 +50,23 @@ int main(int argc, char **argv)
     agc_params_t p;
     agc_default_params(&p);
     const char *out = NULL;
+    float c_ratio = 1.0f, c_thr = -10.0f, c_makeup = 0.0f, l_db = 0.0f;
+    bool limit = false, l_emph = false;
     int opt;
-    while ((opt = getopt(argc, argv, "t:g:p:o:")) != -1) {
+    while ((opt = getopt(argc, argv, "t:g:p:o:c:l:")) != -1) {
         switch (opt) {
+        case 'c': {
+            char *e = NULL;
+            c_ratio = strtof(optarg, &e);
+            if (e && *e == ',') c_thr = strtof(e + 1, &e);
+            if (e && *e == ',') c_makeup = strtof(e + 1, &e);
+            break;
+        }
+        case 'l':
+            limit = true;
+            l_db = (float)atof(optarg);
+            l_emph = strstr(optarg, ",e") != NULL;
+            break;
         case 't': p.target_db = (float)atof(optarg); break;
         case 'p': p.peak_db = (float)atof(optarg); break;
         case 'g': p.max_gain_db = (float)atof(optarg); break;
@@ -65,8 +85,18 @@ int main(int argc, char **argv)
         int fr = rate / 50;
         double in_db = speech_db(pcm, n, fr);
         agc_begin_over(&a);
-        for (int off = 0; off + fr <= n; off += fr)
+        txcomp_t c;
+        txshape_t s;
+        txcomp_init(&c, rate, c_ratio, c_thr, c_makeup);
+        txshape_init(&s, rate, false, l_db);
+        if (limit)
+            txshape_ahead(&s, rate, l_emph);
+        for (int off = 0; off + fr <= n; off += fr) {
             agc_process(&a, pcm + off, fr);
+            txcomp_process(&c, pcm + off, fr);
+            if (limit)
+                txshape_process(&s, pcm + off, fr);
+        }
         n -= n % fr;
         double out_db = speech_db(pcm, n, fr);
         /* the level once the gain has settled: what the listener gets after the first second */

@@ -249,8 +249,76 @@ void txshape_init(txshape_t *t, int sample_rate, bool preemphasis, float limit_d
     t->norm = 1.0f / sqrtf(1.0f + t->a * t->a - 2.0f * t->a * cosf(w));
 }
 
+void txshape_ahead(txshape_t *t, int sample_rate, bool emph)
+{
+    t->ahead = true;
+    t->emph = emph && !t->preemphasis;      /* in software: the audio itself is measured */
+    t->g = 1.0f;
+    for (int i = 0; i < TXSHAPE_AHEAD; i++)
+        t->need[i] = 1.0f;
+    /* down: most of the way within the look-ahead; up: 60 ms */
+    t->att = 1.0f - expf(-4.0f / (float)TXSHAPE_AHEAD);
+    t->rel = 1.0f - expf(-1.0f / (0.060f * (float)sample_rate));
+}
+
+void txshape_reset(txshape_t *t)
+{
+    t->x1 = t->d1 = 0.0f;
+    t->g = 1.0f;
+    t->pos = 0;
+    for (int i = 0; i < TXSHAPE_AHEAD; i++) {
+        t->buf[i] = 0.0f;
+        t->need[i] = 1.0f;
+    }
+}
+
+/* The look-ahead limiter. Every sample says what gain it needs to stay under
+ * the ceiling; the gain is brought down to the lowest of the next 5 ms before
+ * that sample goes out, and comes back up slowly. A peak is not clipped: the
+ * gain around it is turned down, which is not heard as distortion. */
+static void txshape_limit(txshape_t *t, int16_t *pcm, int n)
+{
+    float lim = t->limit * 0.98f;
+    for (int i = 0; i < n; i++) {
+        float x = (float)pcm[i] / 32768.0f, v = x;
+        if (t->preemphasis) {
+            v = (x - t->a * t->x1) * t->norm;
+            t->x1 = x;
+        }
+        float m = fabsf(v);
+        if (t->emph) {                      /* as the radio's pre-emphasis makes it */
+            m = fabsf((v - t->a * t->d1) * t->norm);
+            t->d1 = v;
+        }
+        float out = t->buf[t->pos];
+        t->buf[t->pos] = v;
+        t->need[t->pos] = m > lim ? lim / m : 1.0f;
+        t->pos = (t->pos + 1) % TXSHAPE_AHEAD;
+        float want = 1.0f;
+        for (int k = 0; k < TXSHAPE_AHEAD; k++)
+            if (t->need[k] < want)
+                want = t->need[k];
+        t->g += (want - t->g) * (want < t->g ? t->att : t->rel);
+        float y = out * t->g;
+        if (!t->emph) {                     /* what is left over: a soft clip */
+            float knee = 0.9f * t->limit, ym = fabsf(y);
+            if (ym > knee) {
+                float r = knee + (t->limit - knee) * tanhf((ym - knee) / (t->limit - knee));
+                y = y < 0 ? -r : r;
+            }
+        }
+        if (y > 1.0f) y = 1.0f;
+        if (y < -1.0f) y = -1.0f;
+        pcm[i] = (int16_t)lrintf(y * 32767.0f);
+    }
+}
+
 void txshape_process(txshape_t *t, int16_t *pcm, int n)
 {
+    if (t->ahead) {
+        txshape_limit(t, pcm, n);
+        return;
+    }
     if (!t->preemphasis && t->limit >= 1.0f)
         return;                             /* nothing to do: the audio is not touched */
     float lim = t->limit, knee = 0.8f * lim;
@@ -266,5 +334,45 @@ void txshape_process(txshape_t *t, int16_t *pcm, int n)
             v = v < 0 ? -y : y;
         }
         pcm[i] = (int16_t)lrintf(v * 32767.0f);
+    }
+}
+
+/* ---- the transmit compressor ---- */
+
+#define COMP_KNEE_DB 6.0f
+
+void txcomp_init(txcomp_t *c, int sample_rate, float ratio, float threshold_db, float makeup_db)
+{
+    memset(c, 0, sizeof *c);
+    c->on = ratio > 1.0f;
+    c->thr_db = threshold_db;
+    c->slope = ratio > 1.0f ? 1.0f - 1.0f / ratio : 0.0f;
+    c->makeup_db = makeup_db;
+    c->att = 1.0f - expf(-1.0f / (0.005f * (float)sample_rate));
+    c->rel = 1.0f - expf(-1.0f / (0.150f * (float)sample_rate));
+}
+
+void txcomp_reset(txcomp_t *c) { c->env = 0.0f; }
+
+/* Feed-forward, on the envelope of the speech (5 ms up, 150 ms down), with a
+ * soft knee of 6 dB around the threshold. */
+void txcomp_process(txcomp_t *c, int16_t *pcm, int n)
+{
+    if (!c->on)
+        return;
+    for (int i = 0; i < n; i++) {
+        float x = (float)pcm[i] / 32768.0f, m = fabsf(x);
+        c->env += (m - c->env) * (m > c->env ? c->att : c->rel);
+        float l = 20.0f * log10f(c->env + 1e-9f), over = l - c->thr_db, gr = 0.0f;
+        if (over >= COMP_KNEE_DB / 2)
+            gr = -c->slope * over;
+        else if (over > -COMP_KNEE_DB / 2) {
+            float k = over + COMP_KNEE_DB / 2;
+            gr = -c->slope * k * k / (2.0f * COMP_KNEE_DB);
+        }
+        float y = x * powf(10.0f, (gr + c->makeup_db) / 20.0f);
+        if (y > 1.0f) y = 1.0f;
+        if (y < -1.0f) y = -1.0f;
+        pcm[i] = (int16_t)lrintf(y * 32767.0f);
     }
 }
