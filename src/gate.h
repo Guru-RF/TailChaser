@@ -17,9 +17,10 @@
  *                           carrier or a noise burst.
  *
  * After an over that did pass, the channel is "in conversation": for `hold_s`
- * seconds the next opening passes at once, with no analysis delay, so a QSO is
- * never slowed down or clipped — only the first transmission on an idle
- * repeater has to prove there is a voice.
+ * seconds the next opening passes as soon as a voice is heard on it — a
+ * fraction of a second, and the look-back keeps its first word — or, with no
+ * voice found, after `hold_carrier_ms` of carrier anyway (a weak station the
+ * detector misses). A short noise burst between two overs stays off the air.
  *
  * Pure logic: no I/O, no clock. gate_process() is called once per captured
  * frame (20 ms), whether or not the squelch is open, and that is its clock.
@@ -60,6 +61,9 @@ typedef struct {
     int  hold_s;                /* "in conversation" time after a passed over        */
     int  min_open_ms;           /* in conversation: the squelch must stay open this
                                  * long before the opening is passed (blips are not) */
+    int  hold_carrier_ms;       /* in conversation: an opening passes once a voice is
+                                 * heard on it, or after this much carrier without
+                                 * one (a weak station); 0 = at once, unchecked     */
     int  voice_deadline_ms;     /* a voice must be found within this much carrier,
                                  * or the opening stays closed (0 = no limit)        */
     int  carrier_timeout_ms;    /* pass anyway after this much carrier (0 = never)   */

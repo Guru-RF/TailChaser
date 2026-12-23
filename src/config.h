@@ -107,6 +107,7 @@ typedef struct {
 typedef struct {
     bool  roger_beep;       /* a short tone when a station on the input unkeys    */
     int   roger_delay_ms;
+    int   roger_min_voice_ms;   /* a beep only after an over with this much voice on it */
     int   roger_tones[CFG_MAX_ROGER];   /* after a station on the input: "blop"          */
     int   roger_n;
     bool  net_call;                     /* Morse with an over from the talkgroup: who    */

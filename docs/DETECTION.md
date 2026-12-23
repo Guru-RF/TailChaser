@@ -189,12 +189,16 @@ records, for every opening, what the gate would have done.
   transmitter still had waiting: the talker listens to the output from the
   moment they unkey, and would hear the end of their own over come back. The
   price is the end of that first over, by the delay it had.
-  Overs that pass on the hold time are only `min_open_ms` behind.
+  Overs that pass on the hold time are only as far behind as it took to hear
+  the voice: usually 0.1–0.4 s.
 - **Music or data bursts** are not specifically handled; music will usually
   pass, data usually not.
-- **Within `hold_s` of a real over**, openings that last `min_open_ms` pass
-  unchecked — including a noise burst that long. It does not extend the hold.
-  Shorter squelch blips are dropped.
+- **Within `hold_s` of a real over**, an opening passes once a voice is heard
+  on it (and the squelch has been open `min_open_ms`), or after
+  `hold_carrier_ms` (1000) of carrier without one: a weak station the detector
+  misses still gets through, a second late. A shorter noise burst between two
+  overs is dropped; one that long passes, but does not extend the hold.
+  `hold_carrier_ms = 0` passes everything in conversation, as before.
 - **A talker who keys up and stays silent for more than `lookback_ms`** is
   streamed from `lookback_ms` before the detection; the silence before that is
   dropped.

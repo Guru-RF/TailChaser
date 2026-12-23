@@ -190,6 +190,9 @@ roger_tones   = 800        # its pitch in Hz — or several, one after the other
 roger_net_beep = true      # "bleep blop" after an over from the talkgroup that gets
 roger_net_tones = 1200, 800  # no Morse after it (below): that one came in over the network
 roger_delay_ms = 200       # this long after the over
+roger_min_voice_ms = 500   # only after an over with this much voice on it: a
+                           # noise burst or a kerchunk that got through gets no
+                           # beep. 0 = after every over.
 net_call      = false      # true = which repeater an over from the talkgroup came
                            # through, in fast Morse: ON0OST by the letters after
 net_call_prefix = ON0      # this prefix — "OST".

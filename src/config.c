@@ -153,6 +153,7 @@ void config_defaults(config_t *cfg, const role_t *role)
 
     cfg->repeater.roger_beep     = true;
     cfg->repeater.roger_delay_ms = 200;
+    cfg->repeater.roger_min_voice_ms = 500;     /* a noise burst gets no beep */
     cfg->repeater.roger_tones[0] = 800;         /* blop */
     cfg->repeater.roger_n        = 1;
     cfg->repeater.roger_net_beep = true;
@@ -507,6 +508,7 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         repeater_config_t *rp = &cfg->repeater;
         if (!strcmp(key, "roger_beep"))     BOOL(rp->roger_beep);
         if (!strcmp(key, "roger_delay_ms")) INT(rp->roger_delay_ms);
+        if (!strcmp(key, "roger_min_voice_ms")) INT(rp->roger_min_voice_ms);
         bool net = !strcmp(key, "roger_net_tones");
         if (net || !strcmp(key, "roger_tones") || !strcmp(key, "roger_pitch_hz")) {
             /* one pitch or several: "1200, 800" */
@@ -719,6 +721,7 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         if (!strcmp(key, "lookback_ms"))        INT(g->lookback_ms);
         if (!strcmp(key, "hold_s"))             INT(g->hold_s);
         if (!strcmp(key, "min_open_ms"))        INT(g->min_open_ms);
+        if (!strcmp(key, "hold_carrier_ms"))    INT(g->hold_carrier_ms);
         if (!strcmp(key, "voice_deadline_ms"))  INT(g->voice_deadline_ms);
         if (!strcmp(key, "carrier_timeout_ms")) INT(g->carrier_timeout_ms);
         if (!strcmp(key, "bridge_ms"))          INT(g->bridge_ms);
@@ -1080,6 +1083,8 @@ int config_validate(const config_t *cfg, const role_t *role)
         const repeater_config_t *rp = &cfg->repeater;
         if (rp->roger_delay_ms < 0 || rp->roger_delay_ms > 5000)
             FAIL("config: [repeater] roger_delay_ms must be 0..5000");
+        if (rp->roger_min_voice_ms < 0 || rp->roger_min_voice_ms > 5000)
+            FAIL("config: [repeater] roger_min_voice_ms must be 0..5000");
         if (rp->roger_ms < 20 || rp->roger_ms > 2000)
             FAIL("config: [repeater] roger_ms must be 20..2000");
         for (int k = 0; k < rp->roger_n; k++)
@@ -1123,6 +1128,8 @@ int config_validate(const config_t *cfg, const role_t *role)
         if (g->lookback_ms < 0 || g->hold_s < 0 || g->carrier_timeout_ms < 0 ||
             g->bridge_ms < 0 || g->tail_trim_ms < 0)
             FAIL("config: [gate] times must not be negative");
+        if (g->hold_carrier_ms < 0 || g->hold_carrier_ms > 3000)
+            FAIL("config: [gate] hold_carrier_ms must be 0..3000");
     }
 
     if (role->reflector && cfg->dtmf.commands) {

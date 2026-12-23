@@ -19,6 +19,11 @@ an over the carrier stays up `[tx] hang_ms`, after the identification on a
 quiet channel it drops as soon as the Morse is out. With `[gate] tail_silence
 = false` the over is repeated to its last word.
 
+Scenario 4 — tailchaser-duplex, the roger beep only after a voice: an over,
+then a noise burst within the conversation time. The noise passes only after
+`[gate] hold_carrier_ms` of carrier, and gets no beep
+(`[repeater] roger_min_voice_ms`).
+
 Standard library only; the stand-ins come from tests/e2e_simplex.py. Takes
 about half a minute (the audio plays in real time).
 """
@@ -68,6 +73,75 @@ def speech_db(rec, s, e_):
     top = max(fr, default=0.0)
     loud = [x for x in fr if x >= top / 8]
     return db(math.sqrt(sum(x * x for x in loud) / len(loud))) if loud and top > 0 else -120.0
+
+
+# --------------------------------------------------------------------------
+# scenario 4: no roger beep after an over without a voice
+
+def scenario_noise_beep(exes, tmp, wavs, check):
+    exe = exes[2]
+    ref = Reflector(tmp, proto=2, auth_key="e2e-secret")
+    radio = Sa818()
+    hp = free_port()
+    conf = f"""[reflector]
+host = 127.0.0.1:{ref.port}
+callsign = {CALL}
+auth_key = e2e-secret
+default_tg = 8
+
+[radio]
+freq_rx = 431.200
+freq_tx = 438.800
+bandwidth = narrow
+ctcss_rx = 131.8
+ctcss_tx = 131.8
+
+[tx]
+delay_ms = 200
+hang_ms = 500
+timeout_s = 60
+
+[ident]
+callsign = {CALL}
+interval_min = 0
+
+[gate]
+mode = on
+
+[audio]
+alsa_device = file:pause:1000,{wavs['loud']},pause:2500,{wavs['hiss']},pause:3000
+tx_record = {tmp}/tx.wav
+
+[status]
+http_port = {hp}
+bind = 127.0.0.1
+"""
+    node = Node(exe, tmp, "duplex", conf, T0, radio)
+    try:
+        time.sleep(max(0.0, node.t0 + 16.0 - time.monotonic()))
+        log = node.logtext()
+    finally:
+        rc = node.stop()
+        ref.close()
+    check(rc == 0, f"clean exit on SIGTERM (exit code {rc})")
+    check("in-conversation [noise" in log,
+          "the noise burst in the conversation passed the gate (after [gate] hold_carrier_ms of carrier)")
+    check(log.count("repeater: no roger beep") == 1,
+          f"...and got no roger beep: \"{next((l.split('] ', 1)[1] for l in log.splitlines() if 'no roger beep' in l), 'no such line')}\"")
+
+    rec = Recording(f"{tmp}/tx.wav")
+    b = rec.bursts
+    for i, (s, e_) in enumerate(b):
+        check.note(f"transmission {i + 1}: {s:6.2f} s .. {e_:6.2f} s  ({e_ - s:.2f} s)")
+    if not check(len(b) == 2, f"two transmissions: the over, the noise burst (got {len(b)})"):
+        return
+    s, e_ = b[0]
+    t_beep, beep_len, hz = beep_of(rec, s, e_)
+    check(blop(rec, t_beep, beep_len), f"the over with a voice ends with a blop ({beep_len * 1000:.0f} ms)")
+    s, e_ = b[1]
+    t_beep, beep_len, hz = beep_of(rec, s, e_)
+    check(not blop(rec, t_beep, beep_len),
+          f"the noise burst does not (last sound: {beep_len * 1000:.0f} ms at {hz:.0f} Hz)")
 
 
 def beep_of(rec, s, e_):
@@ -501,12 +575,18 @@ def main():
     for name, peak in (("quiet", 0.04), ("loud", 0.5)):
         wavs[name] = f"{tmp}/{name}.wav"
         write_wav(wavs[name], [x * peak / top for x in base])
+    import random
+    rnd = random.Random(11)
+    wavs["hiss"] = f"{tmp}/hiss.wav"                     # 1.6 s of squelch noise, about -20 dBFS
+    write_wav(wavs["hiss"], [max(-0.9, min(0.9, rnd.gauss(0.0, 0.1))) for _ in range(int(1.6 * FS))])
 
     runs = []
     for title, fn, sub in (("a split repeater: tailchaser-receiver + tailchaser-transmitter", scenario_split, "split"),
                            ("tailchaser-duplex: receiver and transmitter in one", scenario_duplex, "duplex"),
                            ("tailchaser-duplex: the carrier after the identification on a quiet channel",
-                            scenario_ident_hang, "identhang")):
+                            scenario_ident_hang, "identhang"),
+                           ("tailchaser-duplex: no roger beep after an over without a voice",
+                            scenario_noise_beep, "noisebeep")):
         os.mkdir(f"{tmp}/{sub}")
         check = Checks(title)
 

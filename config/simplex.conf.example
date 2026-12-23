@@ -297,10 +297,14 @@ lookback_ms   = 500        # Audio kept from BEFORE the decision, so the first w
                            # not delayed at all.
 hold_s        = 10         # After an over that passed, the channel is "in
                            # conversation": for this long the next transmission
-                           # passes immediately, unchecked. Set it a little longer
-                           # than the pause people leave between overs.
+                           # passes without the first over's wait. Set it a little
+                           # longer than the pause people leave between overs.
 min_open_ms   = 100        # ... but only once the squelch has stayed open this
                            # long: a squelch blip right after an over is not sent.
+hold_carrier_ms = 1000     # ... and once a voice is heard on it. Without one it
+                           # passes after this much carrier anyway (a weak station);
+                           # a shorter noise burst between overs stays off the air.
+                           # 0 = in conversation everything passes, unchecked.
 voice_deadline_ms = 3000   # The voice must be found within this much carrier. After
                            # that the opening stays closed until the carrier drops,
                            # whatever is said later. 0 = no limit.

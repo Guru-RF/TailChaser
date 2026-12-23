@@ -225,6 +225,9 @@ roger_tones   = 800        # its pitch in Hz — or several, one after the other
 roger_net_beep = true      # "bleep blop" after an over from the talkgroup that gets
 roger_net_tones = 1200, 800  # no Morse after it (below): that one came in over the network
 roger_delay_ms = 200       # this long after the over
+roger_min_voice_ms = 500   # only after an over with this much voice on it: a
+                           # noise burst or a kerchunk that got through gets no
+                           # beep. 0 = after every over.
 net_call      = false      # true = which repeater an over from the talkgroup came
                            # through, in fast Morse: ON0OST by the letters after
 net_call_prefix = ON0      # this prefix — "OST".
@@ -328,10 +331,14 @@ lookback_ms   = 500        # Audio kept from BEFORE the decision, so the first w
                            # not delayed at all.
 hold_s        = 10         # After an over that passed, the channel is "in
                            # conversation": for this long the next transmission
-                           # passes immediately, unchecked. Set it a little longer
-                           # than the pause people leave between overs.
+                           # passes without the first over's wait. Set it a little
+                           # longer than the pause people leave between overs.
 min_open_ms   = 100        # ... but only once the squelch has stayed open this
                            # long: a squelch blip right after an over is not sent.
+hold_carrier_ms = 1000     # ... and once a voice is heard on it. Without one it
+                           # passes after this much carrier anyway (a weak station);
+                           # a shorter noise burst between overs stays off the air.
+                           # 0 = in conversation everything passes, unchecked.
 voice_deadline_ms = 3000   # The voice must be found within this much carrier. After
                            # that the opening stays closed until the carrier drops,
                            # whatever is said later. 0 = no limit.

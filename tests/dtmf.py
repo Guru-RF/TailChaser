@@ -260,7 +260,7 @@ def main():
 
         # monitor mode says what mode on does, opening by opening
         write_wav(f"{tmp}/s1_voice.wav", talker(2.5, 100, 140, seed=5))
-        write_wav(f"{tmp}/s2_noise.wav", hiss(int(0.6 * FS), -20, seed=3))                 # in conversation: passes
+        write_wav(f"{tmp}/s2_noise.wav", hiss(int(1.4 * FS), -20, seed=3))                 # in conversation: passes after 1 s
         write_wav(f"{tmp}/s3_digits.wav", digits("91#", tone_ms=120, gap_ms=120))
         write_wav(f"{tmp}/s4_noise.wav", hiss(int(0.6 * FS), -20, seed=4))                 # digits start no conversation
         write_wav(f"{tmp}/s5_late.wav", [0.0] * int(3.4 * FS) + talker(2.0, 100, 140, seed=6))  # a voice after the deadline
@@ -276,6 +276,24 @@ def main():
               f"gate on: a voice, noise right after it, digits only, noise, a voice after the deadline, noise ({' / '.join(verdicts['on'])})")
         check(verdicts["monitor"] == verdicts["on"],
               f"gate monitor: says the same of each of them ({' / '.join(verdicts['monitor'])})")
+
+        # In conversation: a short noise burst between two overs stays off the
+        # air ([gate] hold_carrier_ms, 1000), a voice passes at once, and
+        # hold_carrier_ms = 0 passes everything as before.
+        write_wav(f"{tmp}/h_burst.wav", hiss(int(0.6 * FS), -20, seed=7))
+        write_wav(f"{tmp}/h_reply.wav", talker(2.0, 100, 140, seed=8))
+        seq = [f"{tmp}/s1_voice.wav", f"{tmp}/h_burst.wav", f"{tmp}/h_reply.wav"]
+        out = subprocess.run([gatetest, "-m", "on", "-H", "10", "-g", "1000"] + seq, capture_output=True, text=True, timeout=60).stdout
+        got = re.findall(r"opening \S+ -> (\S+)", out)
+        check(got == ["speech", "blocked", "in-conversation"],
+              f"in conversation: a 0.6 s noise burst is blocked, the reply passes ({' / '.join(got)})")
+        delays = [int(d) for d in re.findall(r"stream delay (\d+) ms", out)]
+        check(len(delays) == 2 and delays[1] <= 500,
+              f"in conversation: the reply goes out as soon as its voice is heard (delay {delays[1:] or '?'} ms)")
+        out = subprocess.run([gatetest, "-m", "on", "-H", "10", "-C", "0", "-g", "1000"] + seq, capture_output=True, text=True, timeout=60).stdout
+        got = re.findall(r"opening \S+ -> (\S+)", out)
+        check(got == ["speech", "in-conversation", "in-conversation"],
+              f"hold_carrier_ms = 0: everything in conversation passes, the burst too ({' / '.join(got)})")
     finally:
         if FAILED and os.environ.get("KEEP"):
             print(f"kept: {tmp}")

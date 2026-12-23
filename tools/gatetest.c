@@ -70,26 +70,27 @@ int main(int argc, char **argv)
     gate_default_params(&p);
     const char *outpath = NULL;
     int gap_ms = 15000, opt;
-    while ((opt = getopt(argc, argv, "o:m:k:H:T:g:t:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:k:H:C:T:g:t:")) != -1) {
         switch (opt) {
         case 'o': outpath = optarg; break;
         case 'm': p.mode = !strcmp(optarg, "off") ? GATE_MODE_OFF
                          : !strcmp(optarg, "monitor") ? GATE_MODE_MONITOR : GATE_MODE_ON; break;
         case 'k': p.lookback_ms = atoi(optarg); break;
         case 'H': p.hold_s = atoi(optarg); break;
+        case 'C': p.hold_carrier_ms = atoi(optarg); break;
         case 'T': p.carrier_timeout_ms = atoi(optarg); break;
         case 'g': gap_ms = atoi(optarg); break;
         case 't': p.tail_trim_ms = atoi(optarg); break;
         default:
             fprintf(stderr, "usage: %s [-o out.wav] [-m on|monitor|off] [-k lookback_ms] "
-                            "[-H hold_s] [-T timeout_ms] [-t tail_trim_ms] [-g gap_ms] file.wav...\n",
+                            "[-H hold_s] [-C hold_carrier_ms] [-T timeout_ms] [-t tail_trim_ms] [-g gap_ms] file.wav...\n",
                     argv[0]);
             return 2;
         }
     }
     if (optind >= argc) {
         fprintf(stderr, "usage: %s [-o out.wav] [-m on|monitor|off] [-k lookback_ms] "
-                        "[-H hold_s] [-T timeout_ms] [-t tail_trim_ms] [-g gap_ms] file.wav...\n",
+                        "[-H hold_s] [-C hold_carrier_ms] [-T timeout_ms] [-t tail_trim_ms] [-g gap_ms] file.wav...\n",
                 argv[0]);
         return 2;
     }

@@ -12,6 +12,7 @@ void gate_default_params(gate_params_t *p)
     p->lookback_ms        = 500;
     p->hold_s             = 10;
     p->min_open_ms        = 100;
+    p->hold_carrier_ms    = 1000;
     p->voice_deadline_ms  = 3000;
     /* The end of an over that was delayed by the look-back is played out, not
      * blanked: nobody on a talkgroup hears their own voice come back, and the
@@ -297,10 +298,13 @@ static void flush_dtmf(gate_t *g)
 static gate_pass_t verdict(gate_t *g, bool speech, bool digit)
 {
     int open_ms = g->open_frames * g->p.frame_ms;
-    /* In conversation the over passes without proof of a voice — but only
-     * once the squelch has stayed open for min_open_ms, so a squelch blip
-     * after an over does not key the repeater again. */
-    if (g->in_hold && open_ms >= g->p.min_open_ms)
+    /* In conversation the over passes as soon as a voice is heard on it, or
+     * after hold_carrier_ms of carrier without one (a weak station the
+     * detector misses) — and never before the squelch has stayed open for
+     * min_open_ms. A noise burst between two overs (a squelch blip, a mobile
+     * in a dip; 0.2..1 s seen on ON0DEN) stays off the air. */
+    if (g->in_hold && open_ms >= g->p.min_open_ms &&
+        (speech || digit || open_ms >= g->p.hold_carrier_ms))
         return GATE_PASS_HOLD;
     if (speech && !g->gave_up)
         return GATE_PASS_SPEECH;

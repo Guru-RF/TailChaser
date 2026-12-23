@@ -123,6 +123,7 @@ struct engine {
     int      rpt_frames;        /* frames of this over handed to the transmitter */
     bool     rpt_lockout;       /* this over ran into the time-out               */
     bool     beep_pending, beep_net;    /* a roger beep is due; after a talkgroup over */
+    vad_t    beep_vad;                  /* how much voice the over had: no beep without */
     bool     clip_mute;                 /* test tones: nothing else goes out with them */
     bool     call_due, clip_solo;       /* Morse for who is coming from the talkgroup; it plays alone */
     bool     beep_call, clip_after;     /* after the over: that Morse in place of the beep; it is playing */
@@ -1026,6 +1027,7 @@ static void tx_tick(engine_t *e)
 static void net_over_begin(engine_t *e)
 {
     e->net_active = true;
+    vad_reset(&e->beep_vad);
     lvl_reset(&e->net_lvl);
     agc_begin_over(&e->net_agc);
     e->look_head = e->look_n = 0;
@@ -1039,6 +1041,21 @@ static void net_over_begin(engine_t *e)
     /* the Morse of the over before this one, still playing: the speech does not wait for it */
     if (e->clip && e->clip_after)
         clip_drop(e);
+}
+
+/* Was there enough voice on the over that just ended for a roger beep? A
+ * noise burst or a kerchunk that got through is not answered with one:
+ * [repeater] roger_min_voice_ms. */
+static bool enough_voice(engine_t *e)
+{
+    int need = e->cfg->repeater.roger_min_voice_ms;
+    if (need <= 0)
+        return true;
+    int ms = vad_stats(&e->beep_vad)->voiced_frames * e->frame_ms;
+    if (ms >= need)
+        return true;
+    log_info("repeater: no roger beep — %d ms of voice in this over, %d needed", ms, need);
+    return false;
 }
 
 static void net_over_end(engine_t *e)
@@ -1068,7 +1085,7 @@ static void net_over_end(engine_t *e)
      * net_call_when = after): then no beep — unless it has no letters to send */
     bool call_after = e->cfg->repeater.net_call && e->cfg->repeater.net_call_after;
     if (e->role->repeater && (call_after || (e->cfg->repeater.roger_beep && e->cfg->repeater.roger_net_beep)) &&
-        !o->timed_out && o->frames > o->lost && e->tx != TX_OFF && !e->local_over) {
+        !o->timed_out && o->frames > o->lost && e->tx != TX_OFF && !e->local_over && enough_voice(e)) {
         e->beep_pending = true;
         e->beep_net = true;
         e->beep_call = call_after;
@@ -1107,6 +1124,8 @@ static void net_frame(engine_t *e, int16_t *pcm)
         net_over_begin(e);
     e->over.frames++;
     tg_touch(e);
+    if (e->role->repeater && e->cfg->repeater.roger_min_voice_ms > 0)
+        vad_process(&e->beep_vad, pcm, e->frame, NULL);
 
     if (e->lockout) {
         e->over.lost++;
@@ -1315,6 +1334,7 @@ static void rx_over_begin(engine_t *e)
     e->rpt_frames = 0;
     e->rpt_lockout = false;
     e->beep_pending = false;
+    vad_reset(&e->beep_vad);
     agc_begin_over(&e->agc);
     lvl_reset(&e->rx_lvl);
     if (e->uplink)
@@ -1373,7 +1393,8 @@ static void rx_over_end(engine_t *e)
         rptq_clear(e);
         audio_tx_flush(e->audio);
     }
-    if (e->role->repeater && e->rpt_frames > 0 && !e->rpt_lockout && e->cfg->repeater.roger_beep) {
+    if (e->role->repeater && e->rpt_frames > 0 && !e->rpt_lockout && e->cfg->repeater.roger_beep &&
+        enough_voice(e)) {
         e->beep_pending = true;
         e->beep_net = false;
         e->beep_at = e->t_ms + (uint64_t)e->cfg->repeater.roger_delay_ms;
@@ -1438,6 +1459,8 @@ static void rx_over_audio(engine_t *e, const int16_t *pcm, int n, bool tail)
         (void)tail;
         rptq_push(e, buf);
         e->rpt_frames++;
+        if (e->cfg->repeater.roger_min_voice_ms > 0)
+            vad_process(&e->beep_vad, buf, n, NULL);
     }
 }
 
@@ -2353,6 +2376,10 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
     ap.enabled     = cfg->tx.normalize;
     ap.max_gain_db = cfg->tx.normalize_max_gain_db;
     agc_init(&e->net_agc, &ap);
+    vad_params_t vp;
+    vad_default_params(&vp);
+    vp.sample_rate = cfg->audio.sample_rate;
+    vad_init(&e->beep_vad, &vp);
     txshape_init(&e->shape, cfg->audio.sample_rate, cfg->tx.preemphasis, cfg->tx.limit_db);
     if (cfg->tx.compress || cfg->tx.limit_emphasis)
         txshape_ahead(&e->shape, cfg->audio.sample_rate, cfg->tx.limit_emphasis);

@@ -161,7 +161,10 @@ radio's squelch says "there is a carrier", not "there is a voice". The gate
 listens first: audio is kept in a look-back buffer, and the over is passed on —
 from its first word — once a voice is heard on it. Dead carriers, kerchunks,
 noise bursts and 1750 Hz tones stay local. After an over that passed, the
-channel is *in conversation* for `hold_s` and the next over passes at once.
+channel is *in conversation* for `hold_s`: the next over passes as soon as a
+voice is heard on it, without the first over's wait, or after
+`hold_carrier_ms` (1000) of carrier without one. A noise burst between two
+overs stays off the air.
 `[gate] mode = monitor` passes everything and logs what *would* have been
 blocked; `off` is a plain squelch. How it works and how it was measured:
 [docs/DETECTION.md](docs/DETECTION.md).
@@ -247,9 +250,11 @@ the last overs with what the gate made of each, what was transmitted.
   on the input (`[tx] normalize`), announcements and Morse have their own fixed
   levels — so the only thing left to set per site is the deviation
   (`[tx] level_db`, and `[audio] playback_pct` for the coarse step), once;
-- a **roger beep** follows every over: "blop" after a station on the input,
-  "bleep blop" after one from the talkgroup — so you hear where it came from
-  (`[repeater] roger_tones`, `roger_net_tones`);
+- a **roger beep** follows every over with a voice on it: "blop" after a
+  station on the input, "bleep blop" after one from the talkgroup — so you
+  hear where it came from (`[repeater] roger_tones`, `roger_net_tones`). A
+  noise burst or a kerchunk that got through gets none: the over needs
+  `roger_min_voice_ms` (500) of voice;
 - the **time-out** (`[tx] timeout_s`) counts for as long as the transmitter is
   busy without a pause; after it the carrier drops until whoever was talking
   has stopped;
