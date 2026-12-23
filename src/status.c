@@ -171,7 +171,7 @@ static const char PAGE[] =
 "$('cmon').style.display=d.monitor?'':'none';$('mr_tx').style.display=h.tx?'':'none';"
 "meter(d,g,x);if(h.rxlink){$('rx').innerHTML=!rv.connected?pill('bad','receiver not connected'):rv.squelch?pill('ok','station on the input'):pill('idle','quiet');"
 "$('rxs').textContent=rv.peer+(rv.connected?' · '+rv.codec+' · RemoteTrx '+rv.proto:'')}else{"
-"$('rx').innerHTML=x.keyed&&!h.repeater?pill('idle','deaf — transmitting'):g.open?pill('ok','voice — to the '+dest):g.cos?pill('warn','carrier — listening for a voice'):pill('idle','quiet');"
+"$('rx').innerHTML=g.lockout_left_ms>0?pill('bad','input closed — kerchunks, open again in '+Math.ceil(g.lockout_left_ms/1000)+' s'):x.keyed&&!h.repeater?pill('idle','deaf — transmitting'):g.open?pill('ok','voice — to the '+dest):g.cos?pill('warn','carrier — listening for a voice'):pill('idle','quiet');"
 "$('rxs').textContent=g.cos?('level '+g.level_db.toFixed(0)+' dBFS'+(g.rssi>=0?' · RSSI '+g.rssi:'')+(g.voiced?' · voiced':'')+"
 "(d.ctcss.detect?' · tone '+d.ctcss.level_db.toFixed(0)+' dBFS, '+d.ctcss.snr_db.toFixed(0)+' dB clear':'')):"
 "(g.hold_left_ms>0?'in conversation for another '+Math.ceil(g.hold_left_ms/1000)+' s':'squelch closed')}"
@@ -330,10 +330,10 @@ static size_t build_json(status_t *s, char *out, size_t cap)
               js(d->ident_callsign, t1, sizeof t1), d->ident_interval_min,
               (long)d->ident_last, (long)d->ident_next, d->idents);
     sb_printf(&b, "\"gate\":{\"mode\":\"%s\",\"hold_s\":%d,\"cos\":%s,\"open\":%s,\"state\":\"%s\","
-                  "\"hold_left_ms\":%d,\"level_db\":%.1f,\"periodicity\":%.2f,\"voiced\":%s,"
+                  "\"hold_left_ms\":%d,\"lockout_left_ms\":%d,\"level_db\":%.1f,\"periodicity\":%.2f,\"voiced\":%s,"
                   "\"rssi\":%d,\"rssi_lo\":%d,\"rssi_hi\":%d,\"siglev\":%.1f,\"overruns\":%lu,\"underruns\":%lu},",
               js(d->mode, t1, sizeof t1), d->hold_s, B(d->cos_open), B(d->gate_open),
-              js(d->gate_state, t2, sizeof t2), d->hold_left_ms, d->level_db, d->periodicity,
+              js(d->gate_state, t2, sizeof t2), d->hold_left_ms, d->lockout_left_ms, d->level_db, d->periodicity,
               B(d->voiced), d->rssi, d->rssi_lo, d->rssi_hi, (double)d->siglev, d->overruns,
               d->underruns);
     sb_printf(&b, "\"totals\":{\"openings\":%lu,\"passed\":%lu,\"blocked\":%lu,\"blocked_noise\":%lu,"

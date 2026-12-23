@@ -164,7 +164,11 @@ noise bursts and 1750 Hz tones stay local. After an over that passed, the
 channel is *in conversation* for `hold_s`: the next over passes as soon as a
 voice is heard on it, without the first over's wait, or after
 `hold_carrier_ms` (1000) of carrier without one. A noise burst between two
-overs stays off the air.
+overs stays off the air. A kerchunker — four dead carriers or tones within a
+minute (`lockout_after`, `lockout_window_s`) — closes the input for five
+minutes (`lockout_s`): nothing it hears goes anywhere then, and the status
+page says so. Noise does not count, so a weak station that needs a few tries
+to get through is not locked out; an over with a voice starts the count again.
 `[gate] mode = monitor` passes everything and logs what *would* have been
 blocked; `off` is a plain squelch. How it works and how it was measured:
 [docs/DETECTION.md](docs/DETECTION.md).

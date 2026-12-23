@@ -61,6 +61,9 @@ typedef struct {
     int  hold_s;                /* "in conversation" time after a passed over        */
     int  min_open_ms;           /* in conversation: the squelch must stay open this
                                  * long before the opening is passed (blips are not) */
+    int  lockout_after;         /* (the engine) this many dead carriers or tones in a */
+    int  lockout_window_s;      /*   row, within this many seconds, close the input  */
+    int  lockout_s;             /*   for this long — a kerchunker. 0 = never         */
     int  hold_carrier_ms;       /* in conversation: an opening passes once a voice is
                                  * heard on it, or after this much carrier without
                                  * one (a weak station); 0 = at once, unchecked     */

@@ -325,6 +325,12 @@ tail_silence  = false      # An over that was delayed (the first one, by up to
                            # a transmitter and its receivers.
 tail_trim_ms  = 0          # Cut this much off the end of every over (squelch crash).
                            # Costs the same amount of delay on every over.
+lockout_after = 4          # A kerchunker: this many dead carriers or tones (0.3 s or
+lockout_window_s = 60      #   longer, no voice on them) within this many seconds
+lockout_s     = 300        #   close the input for this long. Nothing it hears goes
+                           #   anywhere then. An over with a voice starts the count
+                           #   again; a weak station in noise is not counted.
+                           #   lockout_after = 0: never.
 
 # Detector tuning — the defaults suit a normally set-up receiver. See the
 # README ("Tuning") before changing them, and use mode = monitor to see the effect.

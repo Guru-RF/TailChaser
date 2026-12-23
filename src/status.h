@@ -109,6 +109,7 @@ typedef struct {
     bool   gate_open;               /* an over is being sent to the reflector */
     char   gate_state[12];
     int    hold_left_ms;
+    int    lockout_left_ms;         /* the input is closed: a kerchunker ([gate] lockout_after) */
     float  level_db;
     float  periodicity;
     bool   voiced;

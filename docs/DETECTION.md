@@ -199,6 +199,15 @@ records, for every opening, what the gate would have done.
   misses still gets through, a second late. A shorter noise burst between two
   overs is dropped; one that long passes, but does not extend the hold.
   `hold_carrier_ms = 0` passes everything in conversation, as before.
+- **A kerchunker closes the input.** `lockout_after` (4) dead carriers or
+  tones of 0.3 s or more, with no voice on them, within `lockout_window_s`
+  (60) close the input for `lockout_s` (300). Openings that sounded like noise
+  are not counted: on ON0DEN, ON0BRK and ON0OST a weak or mobile station often
+  opened the squelch four to six times in noise before it got through, and
+  counting those would have locked out eight real overs in three days. Dead
+  carriers alone would have closed ON0OST's input three times in those days,
+  and cost two real overs. An over with a voice starts the count again; DTMF
+  is not counted.
 - **A talker who keys up and stays silent for more than `lookback_ms`** is
   streamed from `lookback_ms` before the detection; the silence before that is
   dropped.

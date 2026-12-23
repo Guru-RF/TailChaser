@@ -138,6 +138,9 @@ struct engine {
     float    duck, duck_to;             /* gain on Morse/announcement: now, with audio */
     bool     block_said;
     bool     block_rx, block_tx, hw_keyed;  /* admin: receiver ignored, transmitter never keyed */
+    uint64_t lock_until;                /* a kerchunker: the input is closed until then */
+    uint64_t lock_at[20];               /* when the dead carriers being counted ended */
+    int      lock_n;
     bool     pa_pending;                /* the amplifier is still to be keyed (pa_delay_ms) */
     uint64_t pa_at;
     bool     calltest_due;              /* the Morse of our own call was asked for (SIGRTMIN+1) */
@@ -1833,6 +1836,40 @@ void engine_remote_dtmf(engine_t *e, int i, char digit, int duration_ms)
 
 void engine_remote_siglev(engine_t *e, int i, float siglev) { e->rxl[i].siglev = siglev; }
 
+/* A kerchunker: dead carriers or tones, one after the other, with no voice on
+ * them — [gate] lockout_after of them within lockout_window_s close the input
+ * for lockout_s. Noise is not counted: a weak or mobile station often opens the
+ * squelch a few times in noise before it gets through and talks. An over with
+ * a voice on it starts the count again. */
+#define LOCK_MIN_MS 300
+static void kerchunk_count(engine_t *e, const gate_report_t *r, bool blocked)
+{
+    const gate_params_t *g = &e->cfg->gate;
+    if (g->lockout_after <= 0 || g->mode != GATE_MODE_ON)
+        return;
+    if (!blocked) {
+        e->lock_n = 0;
+        return;
+    }
+    if (!r->analysed || r->dtmf_digits > 0 || r->duration_ms < LOCK_MIN_MS ||
+        (strcmp(r->looks_like, "silence") && strcmp(r->looks_like, "tone")))
+        return;
+    uint64_t win = (uint64_t)g->lockout_window_s * 1000;
+    int k = 0;
+    for (int i = 0; i < e->lock_n; i++)                 /* forget what is older than the window */
+        if (e->t_ms - e->lock_at[i] <= win)
+            e->lock_at[k++] = e->lock_at[i];
+    e->lock_n = k;
+    if (e->lock_n < (int)(sizeof e->lock_at / sizeof e->lock_at[0]))
+        e->lock_at[e->lock_n++] = e->t_ms;
+    if (e->lock_n < g->lockout_after)
+        return;
+    e->lock_n = 0;
+    e->lock_until = e->t_ms + (uint64_t)g->lockout_s * 1000;
+    log_warn("rx: the input is CLOSED for %d s — %d dead carriers or tones without a voice within %d s "
+             "([gate] lockout_after)", g->lockout_s, g->lockout_after, g->lockout_window_s);
+}
+
 static void sink_report(void *ctx, const gate_report_t *r)
 {
     engine_t *e = ctx;
@@ -1928,6 +1965,8 @@ static void sink_report(void *ctx, const gate_report_t *r)
     }
     status_add_opening(d, &o);
     status_unlock(e->status);
+
+    kerchunk_count(e, r, blocked);
 
     e->rssi_peak = -1;
     /* (Not while another receiver has the over: these count what went to the
@@ -2120,7 +2159,11 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
                 cos = false;
             }
         }
-        if (e->block_rx)
+        if (e->lock_until && e->t_ms >= e->lock_until) {
+            e->lock_until = 0;
+            log_info("rx: the input is open again");
+        }
+        if (e->block_rx || e->lock_until)
             cos = false;
         if (cos != e->cos_open) {
             e->cos_open = cos;
@@ -2250,6 +2293,7 @@ void engine_push_status(engine_t *e)
     d->over_open    = e->local_over;
     d->norm_gain_db = e->agc.gain_db;
     d->block_rx = e->block_rx;
+    d->lockout_left_ms = e->lock_until > e->t_ms ? (int)(e->lock_until - e->t_ms) : 0;
     d->block_tx = e->block_tx;
     d->tg           = e->sel_tg;
     snprintf(d->talker, sizeof d->talker, "%s", e->net_active || e->talker[0] ? e->talker : "");

@@ -722,6 +722,9 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         if (!strcmp(key, "hold_s"))             INT(g->hold_s);
         if (!strcmp(key, "min_open_ms"))        INT(g->min_open_ms);
         if (!strcmp(key, "hold_carrier_ms"))    INT(g->hold_carrier_ms);
+        if (!strcmp(key, "lockout_after"))      INT(g->lockout_after);
+        if (!strcmp(key, "lockout_window_s"))   INT(g->lockout_window_s);
+        if (!strcmp(key, "lockout_s"))          INT(g->lockout_s);
         if (!strcmp(key, "voice_deadline_ms"))  INT(g->voice_deadline_ms);
         if (!strcmp(key, "carrier_timeout_ms")) INT(g->carrier_timeout_ms);
         if (!strcmp(key, "bridge_ms"))          INT(g->bridge_ms);
@@ -1130,6 +1133,12 @@ int config_validate(const config_t *cfg, const role_t *role)
             FAIL("config: [gate] times must not be negative");
         if (g->hold_carrier_ms < 0 || g->hold_carrier_ms > 3000)
             FAIL("config: [gate] hold_carrier_ms must be 0..3000");
+        if (g->lockout_after < 0 || g->lockout_after > 20)
+            FAIL("config: [gate] lockout_after must be 0..20 (0 = off)");
+        if (g->lockout_window_s < 5 || g->lockout_window_s > 600)
+            FAIL("config: [gate] lockout_window_s must be 5..600");
+        if (g->lockout_s < 10 || g->lockout_s > 3600)
+            FAIL("config: [gate] lockout_s must be 10..3600");
     }
 
     if (role->reflector && cfg->dtmf.commands) {

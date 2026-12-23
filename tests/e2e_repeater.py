@@ -24,6 +24,10 @@ then a noise burst within the conversation time. The noise passes only after
 `[gate] hold_carrier_ms` of carrier, and gets no beep
 (`[repeater] roger_min_voice_ms`).
 
+Scenario 5 — tailchaser-duplex and a kerchunker: four dead carriers within a
+minute close the input (`[gate] lockout_after`); an over in that time is not
+heard; after `lockout_s` the input is open again and an over passes.
+
 Standard library only; the stand-ins come from tests/e2e_simplex.py. Takes
 about half a minute (the audio plays in real time).
 """
@@ -142,6 +146,71 @@ bind = 127.0.0.1
     t_beep, beep_len, hz = beep_of(rec, s, e_)
     check(not blop(rec, t_beep, beep_len),
           f"the noise burst does not (last sound: {beep_len * 1000:.0f} ms at {hz:.0f} Hz)")
+
+
+# --------------------------------------------------------------------------
+# scenario 5: a kerchunker closes the input
+
+def scenario_kerchunk(exes, tmp, wavs, check):
+    exe = exes[2]
+    ref = Reflector(tmp, proto=2, auth_key="e2e-secret")
+    radio = Sa818()
+    hp = free_port()
+    dead = ",".join([wavs["dead"]] * 4)          # the player leaves 3 s between two files
+    conf = f"""[reflector]
+host = 127.0.0.1:{ref.port}
+callsign = {CALL}
+auth_key = e2e-secret
+default_tg = 8
+
+[radio]
+freq_rx = 431.200
+freq_tx = 438.800
+bandwidth = narrow
+ctcss_rx = 131.8
+ctcss_tx = 131.8
+
+[tx]
+delay_ms = 200
+hang_ms = 500
+timeout_s = 60
+
+[ident]
+callsign = {CALL}
+interval_min = 0
+
+[gate]
+mode = on
+lockout_s = 10
+
+[audio]
+alsa_device = file:pause:1000,{dead},{wavs['loud']},pause:8000,{wavs['loud']}
+tx_record = {tmp}/tx.wav
+
+[status]
+http_port = {hp}
+bind = 127.0.0.1
+"""
+    node = Node(exe, tmp, "duplex", conf, T0, radio)
+    try:
+        time.sleep(max(0.0, node.t0 + 19.0 - time.monotonic()))
+        st = node.status()
+        left = st["gate"].get("lockout_left_ms", 0)
+        check(5000 <= left <= 10000, f"four dead carriers within a minute: the input is closed ({left / 1000:.1f} s left of 10)")
+        time.sleep(max(0.0, node.t0 + 38.0 - time.monotonic()))
+        st = node.status()
+        log = node.logtext()
+    finally:
+        rc = node.stop()
+        ref.close()
+    check(rc == 0, f"clean exit on SIGTERM (exit code {rc})")
+    check(log.count("rx: the input is CLOSED") == 1 and log.count("rx: the input is open again") == 1,
+          "the log says when the input closes and when it opens again")
+    check(st["totals"]["blocked_silence"] == 4 and st["totals"]["passed"] == 1,
+          f"the over while it was closed was not heard, the one after it passed "
+          f"({st['totals']['blocked_silence']} dead carriers, {st['totals']['passed']} passed)")
+    b = Recording(f"{tmp}/tx.wav").bursts
+    check(len(b) == 1, f"one transmission: the over after the lock (got {len(b)})")
 
 
 def beep_of(rec, s, e_):
@@ -579,6 +648,8 @@ def main():
     rnd = random.Random(11)
     wavs["hiss"] = f"{tmp}/hiss.wav"                     # 1.6 s of squelch noise, about -20 dBFS
     write_wav(wavs["hiss"], [max(-0.9, min(0.9, rnd.gauss(0.0, 0.1))) for _ in range(int(1.6 * FS))])
+    wavs["dead"] = f"{tmp}/dead.wav"                     # 0.8 s of a dead carrier: next to nothing
+    write_wav(wavs["dead"], [rnd.gauss(0.0, 0.0003) for _ in range(int(0.8 * FS))])
 
     runs = []
     for title, fn, sub in (("a split repeater: tailchaser-receiver + tailchaser-transmitter", scenario_split, "split"),
@@ -586,7 +657,9 @@ def main():
                            ("tailchaser-duplex: the carrier after the identification on a quiet channel",
                             scenario_ident_hang, "identhang"),
                            ("tailchaser-duplex: no roger beep after an over without a voice",
-                            scenario_noise_beep, "noisebeep")):
+                            scenario_noise_beep, "noisebeep"),
+                           ("tailchaser-duplex: a kerchunker closes the input",
+                            scenario_kerchunk, "kerchunk")):
         os.mkdir(f"{tmp}/{sub}")
         check = Checks(title)
 

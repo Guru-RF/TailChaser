@@ -13,6 +13,9 @@ void gate_default_params(gate_params_t *p)
     p->hold_s             = 10;
     p->min_open_ms        = 100;
     p->hold_carrier_ms    = 1000;
+    p->lockout_after      = 4;
+    p->lockout_window_s   = 60;
+    p->lockout_s          = 300;
     p->voice_deadline_ms  = 3000;
     /* The end of an over that was delayed by the look-back is played out, not
      * blanked: nobody on a talkgroup hears their own voice come back, and the
