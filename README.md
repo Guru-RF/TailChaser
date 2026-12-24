@@ -124,12 +124,36 @@ in it.
   frequency is in; devcal moves its own connection to the SDR device that has
   it, and never switches a profile — that would change it for everybody
   listening. If the SDR is showing another band, it says so and stops.
-- `--max-dev`: 2500 for a 12.5 kHz channel (the default), 5000 for a 25 kHz one.
+- `--max-dev`: 2500 (the default). Keep it there on a wide node too; see
+  below.
 - `--ctcss`: the tone's deviation is measured too (it is usually made by the
   radio, so that one is set on the radio).
 - `--trigger` starts the test transmission; without it devcal asks you to.
 - Lowering the level makes the node quieter than neighbours that over-deviate
   into their limiter. That is them, not you.
+
+**2500 Hz, also on a wide node.** By the book a 25 kHz channel may swing
+5 kHz and a 12.5 kHz channel 2.5 kHz. Set every node to 2500 Hz anyway, also
+one with `[radio] bandwidth = wide`:
+
+| A listener whose radio is on | hears a node at 2500 Hz | hears a node at 5000 Hz |
+|---|---|---|
+| narrow (12.5 kHz) | clean, as loud as the repeaters | the peaks clipped and distorted: the radio's filter cuts the outer half of the signal off |
+| wide (25 kHz) | clean, about 6 dB quieter than a full wide station | clean and louder |
+
+- **Narrow is the common case now.** Many radios are set to narrow, and on
+  the 12.5 kHz channels of the band plan a wide signal also spills into the
+  channel next door. At 2500 Hz nobody hears distortion: a wide listener
+  only turns the volume up a little.
+- **One talkgroup, one level.** A simplex node carries the same talkgroup
+  audio as the repeaters. At the same deviation a listener who switches
+  between them hears the same loudness.
+- **`bandwidth = wide` is still worth having.** On an SA818 it mostly sets
+  the receive filter: a station that does swing 5 kHz comes in without being
+  cut off. The transmitter stays at 2500 Hz because devcal set
+  `[tx] level_db` so. A chip on wide swings much further at the same level:
+  copying the levels of a node on narrow, or of another type of radio,
+  over-deviates. Always measure.
 
 The other tools:
 

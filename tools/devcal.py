@@ -9,7 +9,9 @@ Any OpenWebRX receiver that hears the transmitter will do: --sdr is its
 address, --profile the part of the band it has to be showing (devcal goes to
 the SDR device that has that profile, but never changes the profile — that
 would change it for everybody listening). --max-dev is what full level should
-give: 2500 Hz on a 12.5 kHz channel (the default), 5000 Hz on a 25 kHz one.
+give: 2500 Hz (the default), also for a node on a 25 kHz channel. A radio on
+narrow distorts 5000 Hz, and a radio on wide only hears 2500 Hz a little
+quieter (README, "2500 Hz, also on a wide node").
 
 No deviation meter and no calibrated receiver: the SDR listens to the carrier
 in SSB. There an FM signal is a row of tones — the carrier and, a tone's
@@ -187,7 +189,7 @@ def main():
     ap.add_argument("--tone", type=float, default=1000.0, help="the test tone, Hz (1000)")
     ap.add_argument("--ctcss", type=float, default=0.0, help="the CTCSS tone, Hz: its deviation is measured too")
     ap.add_argument("--test-level", type=float, default=-20.0, help="[tx] test_level_db of the node (-20)")
-    ap.add_argument("--max-dev", type=float, default=2500.0, help="deviation full level should give: 2500 narrow, 5000 wide")
+    ap.add_argument("--max-dev", type=float, default=2500.0, help="deviation full level should give, Hz (2500, also on a wide node)")
     ap.add_argument("--trigger", help="command that starts the test transmission (else: start it yourself when asked)")
     ap.add_argument("--seconds", type=float, default=4.0, help="how long the test tone lasts")
     a = ap.parse_args()

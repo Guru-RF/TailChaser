@@ -121,6 +121,9 @@ type          = sa818                      # sa818 = an SA818 module, programmed
 serial_port   = /dev/serial0               # SA818 UART
 #freq_tx      = 438.8000                   # MHz. REQUIRED — the output of the repeater.
 bandwidth     = narrow                     # narrow (12.5 kHz) | wide (25 kHz)
+                                           #   Wide is mostly the receive filter: set the
+                                           #   deviation to 2500 Hz anyway (tools/devcal.py;
+                                           #   README "2500 Hz, also on a wide node").
 ctcss_tx      = none                       # none = nothing is added to the transmission.
                                            #   A tone in Hz (e.g. 88.5): sent along, for
                                            #   listeners who run tone squelch.

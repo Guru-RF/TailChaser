@@ -109,6 +109,9 @@ serial_port   = /dev/serial0               # SA818 UART
 #freq_rx      = 431.2000                   # MHz. REQUIRED: the input of the repeater ...
 #freq_tx      = 438.8000                   # ... and its output (same band). No defaults.
 bandwidth     = narrow                     # narrow (12.5 kHz) | wide (25 kHz)
+                                           #   Wide is mostly the receive filter: set the
+                                           #   deviation to 2500 Hz anyway (tools/devcal.py;
+                                           #   README "2500 Hz, also on a wide node").
 
 # CTCSS, separately for each direction. The SA818 does both.
 ctcss_rx      = none                       # none = the receiver opens on any carrier.
