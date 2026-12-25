@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS */
 #include "engine.h"
-#include "tag.h"
+#include "subaudio.h"
 #include "monitor.h"
 #include "wav.h"
 #include <sys/stat.h>
@@ -164,8 +164,14 @@ struct engine {
     int         own_tail_frames;    /* the tail after only our own Morse / announcement */
     bool        lockout;        /* timed out: off until the over has ended */
     float       tx_gain, tx_level;
-    struct tag *tag;                    /* the callsign tag; the audio thread adds it */
-    char        tag_own[32];            /* this station, for an over on its own input */
+    /* the data frame under the voice ([subaudio], docs/SUBAUDIO.md) */
+    bool        sa_on;
+    subaudio_clear_t sa_clear;          /* the voice, out of 260..300 Hz         */
+    float       sa_limit;               /* [tx] limit_db, linear, before the room for the data */
+    subaudio_info_t sa_info;            /* what the frames say now               */
+    subaudio_wire_t sa_said;            /* ... as the audio thread was told last */
+    bool        sa_told;
+    bool        sa_clip;                /* the station on the input clipped      */
     txshape_t   shape;
     txcomp_t    comp;                   /* [tx] compress: on the speech only     */
     void      (*unkey_hook)(void *);
@@ -340,14 +346,102 @@ static void ptt(engine_t *e, bool on)
     audio_set_ptt(e->audio, on);
 }
 
+/* ---- the data frame under the voice ([subaudio], docs/SUBAUDIO.md) ---- */
+
+/* The audio thread is told only what changed. */
+static void sa_update(engine_t *e)
+{
+    if (!e->sa_on)
+        return;
+    subaudio_wire_t w;
+    subaudio_wire(&e->sa_info, &w);
+    if (e->sa_told && !memcmp(&w, &e->sa_said, sizeof w))
+        return;
+    e->sa_said = w;
+    e->sa_told = true;
+    audio_subaudio_say(e->audio, &w);
+}
+
+/* Who is on the air now: a station on the input (local), one from the
+ * talkgroup (call), or nobody yet. A callsign longer than nine characters is
+ * sent without what follows its dash (ON4ABC-KNOB is ON4ABC). */
+static void sa_heard(engine_t *e, const char *call, bool local)
+{
+    if (!e->sa_on)
+        return;
+    subaudio_info_t *in = &e->sa_info;
+    snprintf(in->remote, sizeof in->remote, "%s", "");
+    if (call && call[0]) {
+        char who[32];
+        snprintf(who, sizeof who, "%s", call);
+        if (strlen(who) > SUBAUDIO_CALL)
+            who[strcspn(who, "-")] = '\0';
+        snprintf(in->remote, sizeof in->remote, "%.*s", SUBAUDIO_CALL, who);
+    }
+    in->mode = e->ref ? SUBAUDIO_SVXLINK : SUBAUDIO_IDLE;
+    uint32_t tg = call && call[0] && e->net_active ? e->over.tg : e->sel_tg;
+    in->has_tg = e->ref && tg != 0;
+    in->tg = in->has_tg ? tg : 0;
+    in->flags = (uint8_t)(e->role->repeater ? SUBAUDIO_F_REPEATER : 0);
+    if (local && e->sa_clip)
+        in->flags |= SUBAUDIO_F_CLIP;
+    sa_update(e);
+}
+
+/* The station on the input clipped (or not): said from now on, and in the
+ * tail after its over. */
+static void sa_clipped(engine_t *e, bool clip)
+{
+    e->sa_clip = clip;
+    if (!e->sa_on || !(e->sa_info.flags & SUBAUDIO_F_REPEATER) || e->sa_info.remote[0])
+        return;                         /* only while the input is what goes out */
+    if (clip) e->sa_info.flags |= SUBAUDIO_F_CLIP;
+    else      e->sa_info.flags &= (uint8_t)~SUBAUDIO_F_CLIP;
+    sa_update(e);
+}
+
+/* The data is [subaudio] level_db under full transmit level; the limiter
+ * leaves its peak free, so that the two together never go over the ceiling. */
+static void sa_level(engine_t *e, float tx_level_db)
+{
+    float db = e->cfg->subaudio.level_db + tx_level_db;
+    audio_subaudio_level(e->audio, db);
+    float room = e->sa_limit - (float)subaudio_peak(e->cfg->audio.sample_rate, db);
+    e->shape.limit = room > 0.05f ? room : 0.05f;
+}
+
+/* The carrier is up but its audio is not yet (the TX delay): no frame is
+ * begun, so that the first one says who it is about. */
+static void sa_hold(engine_t *e)
+{
+    if (!e->sa_on)
+        return;
+    audio_subaudio_say(e->audio, NULL);
+    e->sa_told = false;
+}
+
+/* The audio begins: the first frame, from what goes out now. */
+static void sa_begin(engine_t *e)
+{
+    if (e->clip && e->clip_mute)        /* the test transmission: its tones alone */
+        sa_hold(e);
+    else if (e->role->repeater && e->local_over)
+        sa_heard(e, NULL, true);
+    else if (e->net_active)
+        sa_heard(e, e->over.call[0] ? e->over.call : e->talker, false);
+    else
+        sa_heard(e, NULL, false);
+}
+
 static void key(engine_t *e, const char *why)
 {
     e->own_tx = false;
-    /* nobody yet: the station itself, until an over says who (docs/TAG.md) */
-    tag_set(e->tag, e->tag_own, true);
+    sa_hold(e);
     ptt(e, true);
     e->delay_left = ms_to_frames(e, e->cfg->tx.delay_ms);
     e->tx = e->delay_left > 0 ? TX_DELAY : TX_ON;
+    if (e->tx == TX_ON)
+        sa_begin(e);
     e->tx_since = e->busy_since = e->t_ms;
     e->tx_wall = e->busy_wall = mono_ms();
     e->tx_why = why;
@@ -361,6 +455,7 @@ static void unkey(engine_t *e)
     uint64_t ms = e->t_ms - e->tx_since;
     e->tx = TX_OFF;
     txshape_reset(&e->shape);           /* the next transmission starts clean */
+    subaudio_clear_reset(&e->sa_clear);
     txcomp_reset(&e->comp);
     e->tx_total_ms += (unsigned long)ms;
     log_info("tx: off after %.1f s", (double)ms / 1000.0);
@@ -448,6 +543,7 @@ static void test_begin(engine_t *e)
     log_info("tx: test transmission — %d s of 1000 Hz, %d s of 700 + 1900 Hz, peak %.0f dBFS",
              e->cfg->tx.test_s / 2, e->cfg->tx.test_s - e->cfg->tx.test_s / 2,
              (double)e->cfg->tx.test_level_db);
+    sa_hold(e);                         /* the tones alone: no data frame begins */
     if (e->tx == TX_OFF)
         key(e, "test tones");
 }
@@ -672,8 +768,8 @@ bool engine_level_poll(engine_t *e, level_report_t *r)
 void engine_set_tx_level(engine_t *e, float level_db)
 {
     e->tx_level = powf(10.0f, level_db / 20.0f);
-    if (e->tag)     /* the tag stays as far under the speech as it was */
-        tag_set_level(e->tag, 32767.0f * powf(10.0f, (e->cfg->tag.level_db + level_db) / 20.0f));
+    if (e->sa_on)   /* the data stays as far under full level as it was */
+        sa_level(e, level_db);
     log_info("tx: transmit level %.1f dB from now on ([tx] level_db)", (double)level_db);
 }
 
@@ -784,21 +880,6 @@ static void call_send(engine_t *e, const char *call)
     log_debug("net: %s — \"%s\" in Morse", call[0] ? call : "?", clean);
 }
 
-/* The tag says which station an over from the talkgroup came from: its
- * callsign without what follows a dash (ON4ABC-KNOB is ON4ABC), as in Morse. */
-static void tag_who(engine_t *e, const char *call)
-{
-    if (!e->tag)
-        return;
-    char who[32];
-    snprintf(who, sizeof who, "%s", call ? call : "");
-    who[strcspn(who, "-")] = '\0';
-    if (who[0])
-        tag_set(e->tag, who, false);
-    else
-        tag_set(e->tag, e->tag_own, true);
-}
-
 static void feed(engine_t *e)
 {
     int16_t out[AUDIO_MAX_FRAME];
@@ -815,7 +896,7 @@ static void feed(engine_t *e)
         if (e->rq_len > 0 && (e->rpt_hold == 0 || e->rq_len >= JITTER_FRAMES || !e->local_over)) {
             rptq_pop(e, out);
             e->own_tx = false;
-            tag_set(e->tag, e->tag_own, true);          /* a station on the input */
+            sa_heard(e, NULL, true);                    /* a station on the input */
             e->rpt_hold = 0;
             have = true;
             if (e->nq_len > 0) {
@@ -828,7 +909,7 @@ static void feed(engine_t *e)
         if (!have && e->nq_len > 0 && !e->clip_solo && (e->net_hold == 0 || e->nq_len >= JITTER_FRAMES)) {
             netq_pop(e, out);
             e->own_tx = false;
-            tag_who(e, e->over.call[0] ? e->over.call : e->talker);
+            sa_heard(e, e->over.call[0] ? e->over.call : e->talker, false);
             e->net_hold = 0;
             e->net_fed_at = e->t_ms;
             have = true;
@@ -853,6 +934,8 @@ static void feed(engine_t *e)
         }
         if (!have)
             break;
+        if (e->sa_on)                   /* before the limiter: the voice out of where the data is */
+            subaudio_clear_run(&e->sa_clear, out, e->frame, 1);
         if (e->tx_level != 1.0f)
             for (int i = 0; i < e->frame; i++)
                 out[i] = sat16((float)out[i] * e->tx_level);
@@ -996,6 +1079,7 @@ static void tx_tick(engine_t *e)
         if (--e->delay_left > 0)
             return;
         e->tx = TX_ON;
+        sa_begin(e);
         break;
     default:
         break;
@@ -1331,6 +1415,7 @@ static void dtmf_command(engine_t *e, const char *cmd)
 static void rx_over_begin(engine_t *e)
 {
     e->local_over = true;
+    sa_clipped(e, false);
     e->local_tg = e->sel_tg;
     e->local_sent = e->local_lost = 0;
     e->over_since = e->t_ms;
@@ -1372,6 +1457,7 @@ static void rx_over_end(engine_t *e)
         float sp_db, sp_gain;
         bool have = agc_over_stats(&e->agc, &sp_db, &sp_gain);
         bool hot = e->in_clip >= IN_CLIP_MIN && (!have || sp_db >= IN_HOT_DB);
+        sa_clipped(e, hot);
         if (hot)
             log_info("rx: the input clipped in this over (%ld samples at full scale)", e->in_clip);
         else if (e->in_clip >= IN_CLIP_MIN)
@@ -2182,6 +2268,12 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
             for (int i = 0; i < f->n; i++)
                 if (f->pcm[i] >= IN_CLIP || f->pcm[i] <= -IN_CLIP)
                     e->in_clip++;
+            /* said under the repeat while it is still going on */
+            if (e->sa_on && e->local_over && !e->sa_clip && e->in_clip >= IN_CLIP_MIN) {
+                float sp_db, sp_gain;
+                if (agc_over_stats(&e->agc, &sp_db, &sp_gain) && sp_db >= IN_HOT_DB)
+                    sa_clipped(e, true);
+            }
         }
         e->in_open = cos;
         /* no RSSI from this receiver: how quiet its noise is says how strong */
@@ -2381,17 +2473,6 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
     }
     e->tx_gain = powf(10.0f, cfg->tx.gain_db / 20.0f);
     e->tx_level = powf(10.0f, cfg->tx.level_db / 20.0f);
-    if (role->tx && cfg->tag.enabled) {
-        /* added after the transmit level and the limiter: the same step down */
-        e->tag = tag_new(32767.0f * powf(10.0f, (cfg->tag.level_db + cfg->tx.level_db) / 20.0f));
-        if (e->tag) {
-            snprintf(e->tag_own, sizeof e->tag_own, "%s",
-                     cfg->link.callsign[0] ? cfg->link.callsign : cfg->ident.callsign);
-            e->tag_own[strcspn(e->tag_own, "-")] = '\0';
-            audio_set_tag(audio, e->tag);           /* the audio keeps and frees it */
-            log_info("tag: who is talking goes out under the audio at %.0f dBFS (docs/TAG.md)", (double)cfg->tag.level_db);
-        }
-    }
     e->duck = 1.0f;
     e->duck_to = powf(10.0f, -cfg->tx.duck_db / 20.0f);
     e->recover_frames = ms_to_frames(e, cfg->tx.rx_recover_ms);
@@ -2429,6 +2510,23 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
         txshape_ahead(&e->shape, cfg->audio.sample_rate, cfg->tx.limit_emphasis);
     txcomp_init(&e->comp, cfg->audio.sample_rate, cfg->tx.compress ? cfg->tx.compress_ratio : 1.0f,
                 cfg->tx.compress_threshold_db, cfg->tx.compress_makeup_db);
+    e->sa_limit = e->shape.limit;
+    if (role->tx && cfg->subaudio.enabled) {
+        /* added after the limiter, like a CTCSS tone, at a level that follows
+         * the transmit level: the same deviation whatever [tx] level_db is */
+        e->sa_on = audio_subaudio_on(audio, cfg->subaudio.level_db + cfg->tx.level_db);
+        if (e->sa_on) {
+            subaudio_clear_init(&e->sa_clear, cfg->audio.sample_rate);
+            snprintf(e->sa_info.call, sizeof e->sa_info.call, "%.*s", SUBAUDIO_CALL,
+                     cfg->link.callsign[0] ? cfg->link.callsign : cfg->ident.callsign);
+            sa_level(e, cfg->tx.level_db);
+            sa_heard(e, NULL, false);
+            log_info("subaudio: a data frame goes out under the audio, %.0f dB under full level; "
+                     "the voice below 300 Hz is taken out (docs/SUBAUDIO.md)", (double)cfg->subaudio.level_db);
+        } else {
+            log_warn("subaudio: not at a sample rate of %d", cfg->audio.sample_rate);
+        }
+    }
 
     e->netq  = malloc(sizeof(int16_t) * (size_t)NETQ_FRAMES * (size_t)e->frame);
     e->rptq  = malloc(sizeof(int16_t) * (size_t)RPTQ_FRAMES * (size_t)e->frame);

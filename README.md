@@ -630,17 +630,23 @@ before the PTT and down just after it; with `pa_delay_ms` it is a sequencer
 instead — the exciter first, the amplifier that many milliseconds later, and
 off again before the exciter. Keep `[tx] delay_ms` at least as long.
 
-### Who is talking, for a machine
+### Data under the voice
 
-`[tag] enabled = true` adds a noise-like signal to the transmit audio, about
-32 dB under the speech — a little more hiss to the ear — that carries the
-callsign of who is talking: the node a talkgroup over came from (without
-what follows a dash: ON4ABC-KNOB is ON4ABC), or the repeater's own callsign
-and "local" for a station on its input. A phone or a small device next to the
-radio's loudspeaker reads it, best in the quiet tail after an over; a
-VFO-Knob with its TailChaser Tag firmware does. The example configs switch it
-on; without a `[tag]` section it is off. The format (v0, it may still change)
-and how to read it are in [docs/TAG.md](docs/TAG.md).
+`[subaudio] enabled = true` adds a short data frame to what is transmitted,
+the way RDS sits under broadcast FM: at 260 to 300 Hz, between the highest
+CTCSS tone and the voice, 30 dB under full transmit level (`level_db`, -30).
+A frame says this node's callsign, SvxLink, the talkgroup and who is talking
+(the node a talkgroup over came from), and has four flags for a receiver to
+show the station that is talking: its audio clips at the repeater's input,
+it is off frequency, it deviates too wide, and "this is a repeater". A
+repeater sets "clips" from the moment it is known, and in the tail after the
+over; off frequency and too wide are defined but not sent yet. While it is
+on, the voice below 300 Hz is taken out and the limiter leaves room for the
+data's peak, about 1 dB. A radio without a decoder hears at most a low murmur.
+It is off as it comes. The format is SmartSPOT's, with the flags added; it and
+how to receive it are in [docs/SUBAUDIO.md](docs/SUBAUDIO.md). It took the
+place of the callsign tag (`[tag]`), which is gone; an old `[tag]` section is
+ignored.
 
 ## Upgrading and replacing SvxLink
 
@@ -1040,7 +1046,7 @@ src/audio.c mixer.c sa818.c serial_worker.c gpio*.c      the hardware
 src/sdr.c sdr_kiwi.inc sdr_uber.inc   the web SDR client: OpenWebRX, KiwiSDR / Web-888, UberSDR
 src/status.c       status page, the HTTP server
 src/monitor.c      listening in: the audio over a websocket
-src/tag.c          the callsign tag under the transmit audio (docs/TAG.md)
+src/subaudio.c     the data frame under the transmit audio (docs/SUBAUDIO.md)
 src/sdr_local.inc  an SDR on the USB port: RTL-SDR, HydraSDR RFOne (the FM receiver)
 src/admin.c admin.html   the admin portal and the API
 src/level.c        the input level: what is measured, and what the gain is set for
@@ -1056,10 +1062,10 @@ tools/             offline test tools, migration scripts, sdrmon.py (web SDR
                    sdrlag.py (how far behind a web SDR is),
                    tailchaser-announce (the spoken announcements),
                    tailchaser-helper (what the admin portal does as root),
-                   tagtest (the callsign tag alone, as a WAV),
+                   subaudiotest (the data frame: a self-test, and a receiver),
                    mixertest (the sound card's mixer, as TailChaser sets it)
-docs/              DETECTION.md (how the gate decides), API.md, TAG.md (the
-                   callsign tag), the logo
+docs/              DETECTION.md (how the gate decides), API.md, SUBAUDIO.md
+                   (the data frame under the voice), the logo
 tests/             the hardware-free test suites
 ```
 

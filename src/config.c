@@ -65,8 +65,8 @@ void config_defaults(config_t *cfg, const role_t *role)
     snprintf(cfg->announce.dir, sizeof cfg->announce.dir, "/var/lib/tailchaser/announce");
     cfg->announce.interval_min = 15;
     cfg->announce.level_db     = -16.0f;
-    cfg->tag.enabled           = false;
-    cfg->tag.level_db          = -43.0f;
+    cfg->subaudio.enabled      = false;
+    cfg->subaudio.level_db     = -30.0f;
     cfg->announce.wait_s       = 120;
     cfg->announce.max_s        = 30;
     cfg->location.antenna_dir = -1;
@@ -624,9 +624,14 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         if (!strcmp(key, "filter_emphasis")) INT(r->filter_emphasis);
         if (!strcmp(key, "filter_highpass")) INT(r->filter_highpass);
         if (!strcmp(key, "filter_lowpass"))  INT(r->filter_lowpass);
+    } else if (!strcmp(sec, "subaudio")) {
+        if (!strcmp(key, "enabled") || !strcmp(key, "enable")) BOOL(cfg->subaudio.enabled);
+        if (!strcmp(key, "level_db"))     FLT(cfg->subaudio.level_db);
     } else if (!strcmp(sec, "tag")) {
-        if (!strcmp(key, "enabled"))      BOOL(cfg->tag.enabled);
-        if (!strcmp(key, "level_db"))     FLT(cfg->tag.level_db);
+        /* The callsign tag is gone; [subaudio] took its place. An old
+         * [tag] section is read, and nothing is done with it. */
+        (void)v;
+        return 1;
     } else if (!strcmp(sec, "announce")) {
         announce_config_t *an = &cfg->announce;
         if (!strcmp(key, "enabled"))      BOOL(an->enabled);
@@ -1044,11 +1049,11 @@ int config_validate(const config_t *cfg, const role_t *role)
             if (an->wait_s < 0 || an->wait_s > 600 || an->max_s < 1 || an->max_s > 120)
                 FAIL("config: [announce] wait_s must be 0..600 and max_s 1..120");
         }
-        if (cfg->tag.enabled) {
-            if (cfg->tag.level_db < -70.0f || cfg->tag.level_db > -25.0f)
-                FAIL("config: [tag] level_db must be -70..-25 (dBFS)");
-            if (cfg->audio.sample_rate != 16000)
-                FAIL("config: [tag] needs a sample rate of 16000");
+        if (cfg->subaudio.enabled) {
+            if (cfg->subaudio.level_db < -45.0f || cfg->subaudio.level_db > -20.0f)
+                FAIL("config: [subaudio] level_db must be -45..-20 (dB)");
+            if ((4L * cfg->audio.sample_rate) % 125)
+                FAIL("config: [subaudio] needs a sample rate of 8000, 16000, 32000 or 48000");
         }
         if (t->level_db < -40.0f || t->level_db > 20.0f)
             FAIL("config: [tx] level_db must be -40..20");

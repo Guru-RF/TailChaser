@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS */
 #include "audio.h"
-#include "tag.h"
 #include "log.h"
 #include "sdr.h"
 #include "util.h"
@@ -42,7 +41,14 @@ struct audio {
     /* transmit frames: main -> thread */
     frame_ring_t *txq;
     atomic_bool ptt, tx_flush;
-    struct tag *tag;            /* the callsign tag, added while keyed */
+    /* the data frame under the voice: what it says is the main thread's */
+    bool        sa_on;
+    subaudio_enc_t sa;
+    pthread_mutex_t sa_mu;
+    subaudio_wire_t sa_now;
+    bool        sa_say;
+    float       sa_level;
+    bool        sa_relevel;
 
     struct sdr *sdr;            /* the receiver is a web SDR */
     FILE       *rec;            /* bench recording of the transmit side */
@@ -88,7 +94,46 @@ int audio_pop(audio_t *a, audio_frame_t *out)
 
 void audio_set_ptt(audio_t *a, bool keyed)   { atomic_store(&a->ptt, keyed); }
 void audio_tx_flush(audio_t *a)              { atomic_store(&a->tx_flush, true); }
-void audio_set_tag(audio_t *a, struct tag *tag) { a->tag = tag; }
+bool audio_subaudio_on(audio_t *a, float level_db)
+{
+    a->sa_on = subaudio_enc_init(&a->sa, a->cfg.sample_rate, level_db);
+    return a->sa_on;
+}
+
+void audio_subaudio_level(audio_t *a, float level_db)
+{
+    pthread_mutex_lock(&a->sa_mu);
+    a->sa_level = level_db;
+    a->sa_relevel = true;
+    pthread_mutex_unlock(&a->sa_mu);
+}
+
+void audio_subaudio_say(audio_t *a, const subaudio_wire_t *w)
+{
+    pthread_mutex_lock(&a->sa_mu);
+    a->sa_say = w != NULL;
+    if (w) a->sa_now = *w;
+    pthread_mutex_unlock(&a->sa_mu);
+}
+
+/* The audio thread: the data frame on what goes to the transmitter. */
+static void subaudio_mix(audio_t *a, int16_t *out)
+{
+    if (!atomic_load(&a->ptt)) {
+        subaudio_enc_off(&a->sa);
+        return;
+    }
+    subaudio_wire_t now;
+    pthread_mutex_lock(&a->sa_mu);
+    bool say = a->sa_say;
+    if (say) now = a->sa_now;
+    if (a->sa_relevel) {
+        subaudio_enc_level(&a->sa, a->sa_level);
+        a->sa_relevel = false;
+    }
+    pthread_mutex_unlock(&a->sa_mu);
+    subaudio_enc_add(&a->sa, out, a->period, 1, say ? &now : NULL);
+}
 int  audio_tx_queued(const audio_t *a)       { return (int)frame_ring_count(a->txq); }
 
 int audio_tx_push(audio_t *a, const int16_t *pcm, int n)
@@ -115,8 +160,8 @@ static void next_tx_frame(audio_t *a, int16_t *out)
     }
     if (frame_ring_pop(a->txq, out, sizeof(int16_t) * (size_t)a->period) <= 0)
         memset(out, 0, sizeof(int16_t) * (size_t)a->period);
-    if (a->tag)                         /* also in the tail, where there is nothing else */
-        tag_mix(a->tag, out, a->period, atomic_load(&a->ptt));
+    if (a->sa_on)                       /* also in the tail, where there is nothing else */
+        subaudio_mix(a, out);
 }
 
 /* ---- ALSA ---- */
@@ -396,6 +441,7 @@ audio_t *audio_new(const audio_config_t *cfg)
     a->period = cfg->period_frames;
     a->is_file = !strncmp(cfg->alsa_device, "file:", 5);
     pthread_mutex_init(&a->mu, NULL);
+    pthread_mutex_init(&a->sa_mu, NULL);
     a->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     a->txq = frame_ring_new(TX_QUEUE, sizeof(int16_t) * (size_t)a->period);
     if (a->efd < 0 || !a->txq || a->period <= 0 || a->period > AUDIO_MAX_FRAME) {
@@ -484,7 +530,8 @@ void audio_free(audio_t *a)
     }
     if (a->efd >= 0) close(a->efd);
     if (a->txq) frame_ring_free(a->txq);
-    tag_free(a->tag);
+    subaudio_enc_free(&a->sa);
+    pthread_mutex_destroy(&a->sa_mu);
     pthread_mutex_destroy(&a->mu);
     free(a);
 }

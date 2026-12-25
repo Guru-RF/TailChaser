@@ -60,10 +60,15 @@ unsigned long audio_underruns(const audio_t *a);    /* playback xruns           
 void audio_set_ptt(audio_t *a, bool keyed);
 /* Queue one frame (exactly one period of samples). 0, or -1 if the queue is full. */
 int  audio_tx_push(audio_t *a, const int16_t *pcm, int n);
-struct tag;
-/* The callsign tag is added to what goes to the transmitter while it is keyed.
- * Set before audio_start(); audio_free() frees it. */
-void audio_set_tag(audio_t *a, struct tag *tag);
+/* The data frame under the voice (subaudio.h, docs/SUBAUDIO.md), added to what
+ * goes to the transmitter while it is keyed, the tail too. Before
+ * audio_start(): false when the rate cannot have it. */
+#include "subaudio.h"
+bool audio_subaudio_on(audio_t *a, float level_db);
+/* Another level (the transmit level changed). Any time. */
+void audio_subaudio_level(audio_t *a, float level_db);
+/* What the next frame says; NULL: no frame is begun. Any time. */
+void audio_subaudio_say(audio_t *a, const subaudio_wire_t *w);
 int  audio_tx_queued(const audio_t *a);
 /* Throw away what is queued (a transmission that is being abandoned). */
 void audio_tx_flush(audio_t *a);

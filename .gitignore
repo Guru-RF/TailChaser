@@ -9,7 +9,7 @@
 /gatetest
 /dtmftest
 /agctest
-/tagtest
+/subaudiotest
 
 # Editor / OS cruft
 .DS_Store
