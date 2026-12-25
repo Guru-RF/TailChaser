@@ -8,7 +8,9 @@ SvxLink's protocols (SvxReflector v3 with TLS and certificates, v2 with a
 password; RemoteTrx on TCP 5210) and contains no SvxLink code. README.md is the
 user manual, and its "Layout" section maps the source files. The other docs:
 `docs/DETECTION.md` (how the gate decides), `docs/API.md` (the HTTP API),
-`docs/SUBAUDIO.md` (the data frame under the voice, `[subaudio]`).
+`docs/SUBAUDIO.md` (the data frame under the voice, `[subaudio]`),
+`docs/SUBAUDIO-INPUT.md` (the frame a user's radio sends under its own voice)
+and `docs/SUBAUDIO-INPUT-IMPLEMENTATION.md` (how the node reads it).
 
 ## Build and test
 

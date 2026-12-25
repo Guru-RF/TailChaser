@@ -172,6 +172,18 @@ struct engine {
     subaudio_wire_t sa_said;            /* ... as the audio thread was told last */
     bool        sa_told;
     bool        sa_clip;                /* the station on the input clipped      */
+    bool        sa_net;                 /* the frames are about a talker from the talkgroup */
+    char        sa_station[SUBAUDIO_CALL + 1];  /* who is on the input, by its own data frame */
+    /* a station's own data frame on the input ([subaudio] input, docs/SUBAUDIO-INPUT.md) */
+    subaudio_dec_t *sin;                /* the receiver for it; NULL: not listened for  */
+    bool        sin_deaf;               /* one radio, transmitting: nothing to hear      */
+    bool        sin_clear_on;           /* the frame is taken off the audio that goes on */
+    subaudio_clear_t sin_clear;
+    bool        st_have;                /* this squelch opening: a frame was heard       */
+    subaudio_station_t st;              /* ...and what it said                           */
+    int         st_frames;
+    float       st_level_db;
+    unsigned long n_station_frames;
     txshape_t   shape;
     txcomp_t    comp;                   /* [tx] compress: on the speech only     */
     void      (*unkey_hook)(void *);
@@ -385,6 +397,10 @@ static void sa_heard(engine_t *e, const char *call, bool local)
     in->flags = (uint8_t)(e->role->repeater ? SUBAUDIO_F_REPEATER : 0);
     if (local && e->sa_clip)
         in->flags |= SUBAUDIO_F_CLIP;
+    e->sa_net = in->remote[0] != '\0';
+    /* the station on the input said who it is, in a data frame of its own */
+    if (local && e->role->repeater && e->sa_station[0])
+        snprintf(in->remote, sizeof in->remote, "%s", e->sa_station);
     sa_update(e);
 }
 
@@ -393,7 +409,7 @@ static void sa_heard(engine_t *e, const char *call, bool local)
 static void sa_clipped(engine_t *e, bool clip)
 {
     e->sa_clip = clip;
-    if (!e->sa_on || !(e->sa_info.flags & SUBAUDIO_F_REPEATER) || e->sa_info.remote[0])
+    if (!e->sa_on || !(e->sa_info.flags & SUBAUDIO_F_REPEATER) || e->sa_net)
         return;                         /* only while the input is what goes out */
     if (clip) e->sa_info.flags |= SUBAUDIO_F_CLIP;
     else      e->sa_info.flags &= (uint8_t)~SUBAUDIO_F_CLIP;
@@ -1415,6 +1431,10 @@ static void dtmf_command(engine_t *e, const char *cmd)
 static void rx_over_begin(engine_t *e)
 {
     e->local_over = true;
+    if (!e->st_have)                    /* nobody has said who this is yet */
+        e->sa_station[0] = '\0';
+    if (e->sin_clear_on)
+        subaudio_clear_reset(&e->sin_clear);
     sa_clipped(e, false);
     e->local_tg = e->sel_tg;
     e->local_sent = e->local_lost = 0;
@@ -1515,6 +1535,10 @@ static void rx_over_audio(engine_t *e, const int16_t *pcm, int n, bool tail)
     } else {
         memcpy(buf, pcm, sizeof(int16_t) * (size_t)n);
     }
+    /* A station's own data frame stops here: it is not sent on to the
+     * talkgroup, the repeater or the transmitter (docs/SUBAUDIO-INPUT.md). */
+    if (e->sin_clear_on)
+        subaudio_clear_run(&e->sin_clear, buf, n, 1);
     agc_process(&e->agc, buf, n);
     lvl_add(&e->rx_lvl, buf, n);
 
@@ -1956,6 +1980,75 @@ static void kerchunk_count(engine_t *e, const gate_report_t *r, bool blocked)
              "([gate] lockout_after)", g->lockout_s, g->lockout_after, g->lockout_window_s);
 }
 
+/* ---- a station's own data frame on the input ([subaudio] input) ---- */
+
+static void station_status(status_station_t *to, const subaudio_station_t *s, int frames, float level_db)
+{
+    const char *name = s->has_radio ? subaudio_type_name(s->type) : NULL;
+    memset(to, 0, sizeof *to);
+    snprintf(to->call, sizeof to->call, "%s", s->call);
+    snprintf(to->radio, sizeof to->radio, "%s", name ? name : "");
+    to->type = s->has_radio ? s->type : 0;
+    subaudio_station_fw(s, to->firmware);
+    subaudio_station_watts(s, to->power_w);
+    to->frames = frames;
+    to->level_db = level_db;
+}
+
+static bool station_same(const subaudio_station_t *a, const subaudio_station_t *b)
+{
+    return !strcmp(a->call, b->call) && a->power_mw == b->power_mw && a->has_radio == b->has_radio &&
+           a->type == b->type && a->fw_major == b->fw_major && a->fw_minor == b->fw_minor && a->fw_patch == b->fw_patch;
+}
+
+/* One frame of what the receiver gives, as it comes from the sound card:
+ * before the tone squelch, the de-emphasis and the gate. */
+static void station_listen(engine_t *e, const audio_frame_t *f)
+{
+    /* One radio (simplex): while it transmits there is nothing to hear. */
+    if (e->role->tx && !e->role->repeater && (f->tx || e->tx != TX_OFF)) {
+        if (!e->sin_deaf)
+            subaudio_dec_reset(e->sin);
+        e->sin_deaf = true;
+        return;
+    }
+    e->sin_deaf = false;
+    subaudio_heard_t h;
+    if (!subaudio_dec_run(e->sin, f->pcm, f->n, &h))
+        return;
+    if (!h.station) {                   /* another node's frame (docs/SUBAUDIO.md): not a station about itself */
+        log_debug("rx: the data frame of a node on the input (%s): not used", h.node.call);
+        return;
+    }
+    if (!e->cos_open && !e->local_over && gate_state(&e->gate) == GATE_IDLE) {
+        log_debug("rx: station %s — its data frame came with the squelch closed: not used", h.st.call);
+        return;
+    }
+    /* the short frame after a long one of the same station: what it leaves out is still true */
+    if (e->st_have && !h.st.has_radio && e->st.has_radio && !strcmp(e->st.call, h.st.call)) {
+        h.st.has_radio = true;
+        h.st.type = e->st.type;
+        h.st.fw_major = e->st.fw_major;
+        h.st.fw_minor = e->st.fw_minor;
+        h.st.fw_patch = e->st.fw_patch;
+        if (!h.st.power_mw)
+            h.st.power_mw = e->st.power_mw;
+    }
+    bool news = !e->st_have || !station_same(&e->st, &h.st);
+    e->st = h.st;
+    e->st_have = true;
+    e->st_frames++;
+    e->st_level_db = h.level_db;
+    e->n_station_frames++;
+    snprintf(e->sa_station, sizeof e->sa_station, "%s", h.st.call);
+    if (news) {
+        char text[64];
+        subaudio_station_text(&h.st, text, sizeof text);
+        log_info("rx: station %s%s%s (its data frame, at %.0f dBFS, %d bits put right)", h.st.call,
+                 text[0] ? " — " : "", text, (double)h.level_db, h.mended);
+    }
+}
+
 static void sink_report(void *ctx, const gate_report_t *r)
 {
     engine_t *e = ctx;
@@ -2037,6 +2130,10 @@ static void sink_report(void *ctx, const gate_report_t *r)
     snprintf(o.pass, sizeof o.pass, "%s", gate_pass_name(r->pass));
     snprintf(o.would, sizeof o.would, "%s", gate_pass_name(r->would));
     snprintf(o.looks_like, sizeof o.looks_like, "%s", r->looks_like);
+    if (e->st_have)
+        station_status(&o.station, &e->st, e->st_frames, e->st_level_db);
+    e->st_have = false;                 /* the next opening is another station, until it says so */
+    e->st_frames = 0;
 
     status_snapshot_t *d = status_lock(e->status);
     d->openings++;
@@ -2217,6 +2314,8 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
         bool whole = f->n == e->frame;
         if (whole) {
             memcpy(pcm, f->pcm, sizeof(int16_t) * (size_t)f->n);
+            if (e->sin)             /* a station's own data frame, under its voice */
+                station_listen(e, f);
             /* the input level: what the sound card gives, before anything of ours */
             if (e->level_on && !f->tx && e->tx == TX_OFF && level_frame(&e->level, pcm, f->n)) {
                 e->level_on = false;
@@ -2383,6 +2482,12 @@ void engine_push_status(engine_t *e)
         d->receivers[i].lag_set = e->rxl[i].lag_set;
     }
     d->over_open    = e->local_over;
+    d->station_decode = e->sin != NULL;
+    d->station_frames = e->n_station_frames;
+    if (e->st_have)
+        station_status(&d->station, &e->st, e->st_frames, e->st_level_db);
+    else
+        memset(&d->station, 0, sizeof d->station);
     d->norm_gain_db = e->agc.gain_db;
     d->block_rx = e->block_rx;
     d->lockout_left_ms = e->lock_until > e->t_ms ? (int)(e->lock_until - e->t_ms) : 0;
@@ -2510,6 +2615,19 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
         txshape_ahead(&e->shape, cfg->audio.sample_rate, cfg->tx.limit_emphasis);
     txcomp_init(&e->comp, cfg->audio.sample_rate, cfg->tx.compress ? cfg->tx.compress_ratio : 1.0f,
                 cfg->tx.compress_threshold_db, cfg->tx.compress_makeup_db);
+    if (cfg->subaudio.input) {
+        e->sin_clear_on = true;
+        subaudio_clear_init(&e->sin_clear, cfg->audio.sample_rate);
+        if (role->rx)
+            e->sin = subaudio_dec_new(cfg->audio.sample_rate);
+        if (e->sin)
+            log_info("subaudio: listening for a station's own data frame under its voice; "
+                     "it is not sent on (docs/SUBAUDIO-INPUT.md)");
+        else if (role->rx)
+            log_warn("subaudio: no receiver for a station's data frame at a sample rate of %d", cfg->audio.sample_rate);
+        else
+            log_info("subaudio: a station's own data frame is taken off the audio of the receivers");
+    }
     e->sa_limit = e->shape.limit;
     if (role->tx && cfg->subaudio.enabled) {
         /* added after the limiter, like a CTCSS tone, at a level that follows
@@ -2555,6 +2673,7 @@ void engine_free(engine_t *e)
             ptt(e, false);      /* belt and braces: never leave with the line asserted */
     }
     if (e->codec) opus_chan_free(e->codec);
+    subaudio_dec_free(e->sin);
     free(e->clip);
     free(e->netq);
     free(e->rptq);

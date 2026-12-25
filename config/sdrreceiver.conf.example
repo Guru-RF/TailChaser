@@ -58,6 +58,12 @@ auth_key      =              # REQUIRED  the same as [receiver2] auth_key on the
 [gate]
 mode          = on           # on: only what has a voice on it is passed on | off: every carrier
 
+# A user's radio can send a data frame under its own voice, at 260..300 Hz
+# (docs/SUBAUDIO-INPUT.md). input = true reads it and takes it off the audio
+# that goes to the repeater. A web SDR that cuts off below 300 Hz gives none.
+[subaudio]
+input         = false
+
 [status]
 http_port     = 8081         # 8080 is the other TailChaser program's on the same box
 #bind         = 0.0.0.0

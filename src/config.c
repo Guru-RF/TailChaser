@@ -67,6 +67,7 @@ void config_defaults(config_t *cfg, const role_t *role)
     cfg->announce.level_db     = -16.0f;
     cfg->subaudio.enabled      = false;
     cfg->subaudio.level_db     = -30.0f;
+    cfg->subaudio.input        = false;
     cfg->announce.wait_s       = 120;
     cfg->announce.max_s        = 30;
     cfg->location.antenna_dir = -1;
@@ -627,6 +628,7 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
     } else if (!strcmp(sec, "subaudio")) {
         if (!strcmp(key, "enabled") || !strcmp(key, "enable")) BOOL(cfg->subaudio.enabled);
         if (!strcmp(key, "level_db"))     FLT(cfg->subaudio.level_db);
+        if (!strcmp(key, "input"))        BOOL(cfg->subaudio.input);
     } else if (!strcmp(sec, "tag")) {
         /* The callsign tag is gone; [subaudio] took its place. An old
          * [tag] section is read, and nothing is done with it. */
@@ -1124,6 +1126,8 @@ int config_validate(const config_t *cfg, const role_t *role)
         FAIL("config: [audio] normalize_max_gain_db must be 0..40");
     if (cfg->audio.normalize_peak_db > 0.0f || cfg->audio.normalize_peak_db < -12.0f)
         FAIL("config: [audio] normalize_peak_db must be -12..0 (dBFS)");
+    if (cfg->subaudio.input && ((4L * cfg->audio.sample_rate) % 2000 || cfg->audio.sample_rate % 40))
+        FAIL("config: [subaudio] input needs a sample rate of 8000, 16000, 32000 or 48000");
 
     if (role->rx) {
         const gate_params_t *g = &cfg->gate;

@@ -336,6 +336,15 @@ static size_t build_json(status_t *s, char *out, size_t cap)
               js(d->gate_state, t2, sizeof t2), d->hold_left_ms, d->lockout_left_ms, d->level_db, d->periodicity,
               B(d->voiced), d->rssi, d->rssi_lo, d->rssi_hi, (double)d->siglev, d->overruns,
               d->underruns);
+    {
+        char s1[40], s2[80], s3[40], s4[40];
+        sb_printf(&b, "\"station\":{\"decode\":%s,\"call\":\"%s\",\"radio\":\"%s\",\"type\":%d,"
+                      "\"firmware\":\"%s\",\"power_w\":%s,\"frames\":%d,\"level_db\":%.1f,\"total_frames\":%lu},",
+                  B(d->station_decode), js(d->station.call, s1, sizeof s1), js(d->station.radio, s2, sizeof s2),
+                  d->station.type, js(d->station.firmware, s3, sizeof s3),
+                  d->station.power_w[0] ? js(d->station.power_w, s4, sizeof s4) : "0", d->station.frames,
+                  (double)(d->station.call[0] ? d->station.level_db : -120.0f), d->station_frames);
+    }
     sb_printf(&b, "\"totals\":{\"openings\":%lu,\"passed\":%lu,\"blocked\":%lu,\"blocked_noise\":%lu,"
                   "\"blocked_silence\":%lu,\"blocked_tone\":%lu,\"would_block\":%lu,"
                   "\"dtmf_digits\":%lu,\"dtmf_commands\":%lu,\"net_overs\":%lu,\"net_blocked\":%lu},",
@@ -348,11 +357,21 @@ static size_t build_json(status_t *s, char *out, size_t cap)
             &d->history[(d->hist_head - 1 - i + 2 * STATUS_HISTORY) % STATUS_HISTORY];
         sb_printf(&b, "%s{\"t\":%ld,\"ms\":%d,\"pass\":\"%s\",\"would\":\"%s\",\"like\":\"%s\",\"analysed\":%s,"
                       "\"speech_at_ms\":%d,\"voiced_ms\":%d,\"delay_ms\":%d,\"level_db\":%.1f,"
-                      "\"rssi\":%d,\"dtmf\":%d,\"tg\":%u,\"sent\":%s}",
+                      "\"rssi\":%d,\"dtmf\":%d,\"tg\":%u,\"sent\":%s",
                   i ? "," : "", (long)o->when, o->duration_ms, js(o->pass, t1, sizeof t1),
                   js(o->would, t3, sizeof t3), js(o->looks_like, t2, sizeof t2), B(o->analysed),
                   o->speech_at_ms, o->voiced_ms, o->delay_ms, o->level_avg_db, o->rssi,
                   o->dtmf_digits, (unsigned)o->tg, B(o->sent));
+        if (o->station.call[0]) {       /* the station said who it is, in a data frame under its voice */
+            char s1[40], s2[80], s3[40], s4[40];
+            sb_printf(&b, ",\"station\":{\"call\":\"%s\",\"radio\":\"%s\",\"type\":%d,\"firmware\":\"%s\","
+                          "\"power_w\":%s,\"frames\":%d,\"level_db\":%.1f}",
+                      js(o->station.call, s1, sizeof s1), js(o->station.radio, s2, sizeof s2), o->station.type,
+                      js(o->station.firmware, s3, sizeof s3),
+                      o->station.power_w[0] ? js(o->station.power_w, s4, sizeof s4) : "0", o->station.frames,
+                      (double)o->station.level_db);
+        }
+        sb_printf(&b, "}");
     }
     sb_printf(&b, "],\"net_history\":[");
     for (int i = 0; i < d->net_len; i++) {

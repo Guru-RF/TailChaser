@@ -1,0 +1,318 @@
+# A station's data frame: how TailChaser reads it
+
+[SUBAUDIO-INPUT.md](SUBAUDIO-INPUT.md) is the format: a user's radio sends its callsign,
+its type, its firmware and its power under its own voice. This document is how
+TailChaser reads that frame, where the code is, what it costs, how it was tested and
+what was measured. It is for whoever works on the program or puts a node on the air
+with it.
+
+**Status.** An implementation to test with. Everything below was done with files and
+the real programs in bench mode. No radio sends the frame yet, and nothing was received
+from the air.
+
+## Switching it on
+
+    [subaudio]
+    input = true        # false as it comes
+
+| program | what `input = true` does |
+|---|---|
+| `tailchaser-duplex`, `tailchaser-simplex` | reads the frame on the receiver; takes it off the audio that goes on |
+| `tailchaser-receiver`, `tailchaser-sdrreceiver` | the same; the audio goes to the repeater without it |
+| `tailchaser-transmitter` | has no receiver: only takes everything below 300 Hz off the audio of its receivers |
+
+It does not need `[subaudio] enabled`, the node's own frame, and that one does not need
+it. The sample rate has to be 8000, 16000, 32000 or 48000 (16000 is what every node
+runs at); `-t` says so for another.
+
+At the start the log says:
+
+    subaudio: listening for a station's own data frame under its voice; it is not sent on (docs/SUBAUDIO-INPUT.md)
+
+## Where it sits
+
+    sound card ──► engine_on_frame()                         main loop thread, every 20 ms
+                     │
+                     ├─► station_listen() ─► subaudio_dec_run()      the frame is read HERE
+                     │
+                     ├─► tone squelch, de-emphasis, listening in
+                     └─► the gate ─► rx_over_audio()
+                                       │
+                                       ├─► subaudio_clear_run()      the frame stops HERE
+                                       ├─► normaliser
+                                       └─► the repeater a receiver serves, the talkgroup,
+                                           the transmitter
+
+- **The receiver** (`subaudio_dec_t` in `src/subaudio.c`) gets every frame of 320
+  samples as the sound card gave it: before the software tone squelch (which may
+  filter below 300 Hz), before the de-emphasis and before the gate. It runs all the
+  time, squelch open or not, so that a frame is whole when the squelch opened late.
+- **It runs on the main loop's thread**, in `engine_on_frame()`. There is no thread of
+  its own, no queue and no lock.
+- **A frame is taken** when it ends while the squelch is open, an over is going on or
+  the gate is still busy with one. A frame that ends with the squelch closed is noise
+  that happened to pass, or a station the tone squelch keeps out: it is dropped with a
+  line at debug level. A node's frame (version 0) on the input is dropped the same way.
+- **A simplex node is deaf while it transmits.** The receiver is not fed then, and
+  starts afresh after it.
+- **What it knows of the station lasts for one squelch opening.** When the gate reports
+  the opening (`sink_report()`), the station goes into the history with it and is
+  forgotten. The next opening is another station until it says who it is.
+
+### The receiver itself
+
+It is the receiver of SUBAUDIO.md "Receiving it", made to run on audio as it comes:
+
+1. Each sample times `e^(−j 2π 280 t)`, from a table of 7 turns of the carrier.
+2. Three running sums over 32 samples, kept every 32nd sample: 500 values a second, 16
+   to a symbol. Three sums have what lies a multiple of 500 Hz away (a voice at 780 Hz
+   for one) more than 80 dB down in the 39 Hz that are kept. Whole numbers, no rounding.
+3. The transmitter's pulse over those values: 193 taps, 12 symbols.
+4. Each value times the conjugate of the one a symbol before: the turn.
+5. At every value, the 16 turns that end there against the sync word. Where they fit
+   better than 0.70 (1 is a clean signal, noise gives 0.25), and best within a symbol,
+   a frame may begin.
+6. Twelve symbols later the header's Golay word says the version, and with it how many
+   words follow. After the last one: the words, the CRC, and the frame is out.
+
+Up to eight such places are followed at once. A voice between two frames looks like a
+sync word now and then, and what follows it passes for a header one time in two (the
+Golay code takes 57 % of all 24-bit words). With too few places a real frame found
+them all taken; that was seen in the first measurements and is why there are eight,
+and why the worst one makes room for a better one.
+
+A frame is out within 25 ms after its last pulse has ended.
+
+### What it costs
+
+Measured with `subaudiotest bench`: ten minutes of a station (voice, a tone, noise, 110
+frames) through the receiver, 20 ms at a time.
+
+| | for 20 ms of audio | of one core |
+|---|---|---|
+| a desktop (Intel Core Ultra 7 265), measured | 1.7 µs | 0.009 % |
+| a Raspberry Pi Zero 2, **not measured**, from the count below | 30 to 60 µs | 0.15 to 0.3 % |
+
+The count for 20 ms: 320 samples times two multiplications and six additions, and ten
+values times 193 taps in two halves and 16 turns for the sync word: some 12 000
+operations, 600 000 a second. Memory: about 40 kB for the receiver, 16 kB for the table
+of Golay words. Run `./subaudiotest bench` on the Pi to replace the guess.
+
+The high-pass that takes the frame off is five biquads on the audio of an over: the
+same filter a node with `[subaudio] enabled` already runs on what it transmits.
+
+## The frame is not sent on
+
+With `input = true` the audio of every over passes `subaudio_clear_run()` in
+`rx_over_audio()`, before the normaliser: the tenth-order high-pass of SUBAUDIO.md, 40 dB
+down at 300 Hz and below. That one buffer is what then goes to the repeater a receiver
+serves, to the talkgroup and to the transmitter, so none of the three gets the frame.
+
+A node with `[subaudio] enabled` runs the same high-pass again on everything it
+transmits, before its limiter. So there are three cases:
+
+| `input` | `enabled` | a station's frame on the transmitter | on the talkgroup |
+|---|---|---|---|
+| false | false | **goes out again**, at the level it came in | goes there too |
+| false | true | taken off by the transmit high-pass | goes there |
+| true | either | taken off | taken off |
+
+Measured on `tailchaser-duplex` (`tests/subaudio_input.py`), the frame at -30 dBFS under
+a voice on the input:
+
+| | 262 to 298 Hz on the transmitter | station's frames a receiver finds there |
+|---|---|---|
+| `input = false`, `enabled = false` | -30.7 dBFS | 2 of 2 |
+| `input = true` | -73.2 dBFS, 42 dB less | none |
+| `input = true`, `enabled = true` | the repeater's own frame | none; the repeater's own, no bit wrong |
+
+The voice was as loud in both (-22.4 against -22.7 dBFS in 400 to 3000 Hz). What it
+costs the voice is what SUBAUDIO.md says of the transmit side: about 10 dB in 300 to
+340 Hz, nothing from 400 Hz up. A CTCSS tone that the radio let through goes with it.
+
+## What the node says
+
+**The log**, one line per over, when the first frame of a squelch opening is in or when
+a later one says something else:
+
+    rx: station ON4XXX — PortaRF, firmware 1.2.3, 5 W (its data frame, at -30 dBFS, 0 bits put right)
+    rx: station ON6URE/P — 0.5 W (its data frame, at -36 dBFS, 0 bits put right)
+    rx: station DL1ABC — radio type 240, firmware 0.9.0 (its data frame, at -31 dBFS, 2 bits put right)
+
+The level is the RMS of the data at the sound card, so it also says how much of
+260 to 300 Hz the node's radio lets through. Tests and tools may read these lines;
+grep `tests/` before changing them.
+
+**The status** (`/status.json`, `/api/v1/status`; [API.md](API.md)):
+
+    "station": {"decode": true, "call": "ON4XXX", "radio": "PortaRF", "type": 1,
+                "firmware": "1.2.3", "power_w": 5, "frames": 2, "level_db": -30.0,
+                "total_frames": 17}
+
+- `decode`: `[subaudio] input` is on and the receiver runs.
+- `call`: `""` when nobody is on the input, or the station has sent no frame yet.
+- `radio`: the name of the type; `""` for a type without a name, with its number in
+  `type`.
+- `power_w`: in watts, 0 when it is not said.
+- `frames`: frames taken in this squelch opening. `total_frames`: since the start.
+
+And in the last squelch openings, only for one that had a frame:
+
+    "history": [{"t": 1773490017, "ms": 14000, "pass": "speech", ..., "sent": true,
+                 "station": {"call": "ON4XXX", "radio": "PortaRF", "type": 1,
+                             "firmware": "1.2.3", "power_w": 5, "frames": 2, "level_db": -30.0}}]
+
+A transmit site already passes its receive site's whole status on as `remote_receiver`,
+so `remote_receiver.station` is there for a dashboard that asks the transmit site.
+
+**The repeater's own frame.** With `[subaudio] enabled` as well, `tailchaser-duplex`
+puts the station's callsign in its frames as the station that is heard (`C`), from the
+first frame that begins after it is known, and in the tail. A station that sends no
+frame is not named, as before. The flags do not change: `P`, and `X` when it clipped.
+
+**The reflector** gets nothing new.
+
+## The code
+
+| | |
+|---|---|
+| `src/subaudio.h`, `src/subaudio.c` | `subaudio_station_t`, `subaudio_station_wire()` and the branch in `subaudio_frame()` that makes a frame of version 1; `subaudio_power_pack()`, `subaudio_type_name()`, `subaudio_station_text()`; the receiver `subaudio_dec_*` |
+| `src/engine.c` | `station_listen()` (the tap, the log line), `station_status()`, the high-pass in `rx_over_audio()`, the history in `sink_report()`, the callsign in `sa_heard()` |
+| `src/status.h`, `src/status.c` | `status_station_t`, and the two places in the JSON |
+| `src/config.c`, `src/config.h` | `[subaudio] input` |
+| `tools/subaudiotest.c` | below |
+| `tests/subaudio_input.py` | below |
+
+A new radio type is a line in the table of SUBAUDIO-INPUT.md, a `SUBAUDIO_TYPE_*` in
+`subaudio.h` and a name in `subaudio_type_name()`.
+
+## The tool
+
+    ./subaudiotest make st.wav call=ON4XXX mw=5000 type=1 fw=1.2.3 secs=12 \
+                   voice=speech.wav ctcss=88.5 ctcssdb=-20 noise=-45
+
+makes a station's transmission as a node's receiver gives it, 16 kHz: the speech
+(through the high-pass every transmitter of the format has), the frames from 300 ms on,
+a CTCSS tone, white noise. `speaker=1` puts a fourth-order 300 Hz high-pass over all of
+it, as a radio's speaker output has; `rawvoice=1` leaves the voice in 260 to 300 Hz;
+`voicedb=-16` makes up a talker when there is no file; without `type` and `fw` it is
+the short frame. Feed it to a node:
+
+    [audio]
+    alsa_device = file:pause:2000,st.wav,pause:5000
+
+- `./subaudiotest listen st.wav` reads a file with the program's own receiver, one line a
+  frame, with the level and how well the sync word fitted.
+- `./subaudiotest decode tx.wav` does it with the receiver that was written from the
+  documents. It now knows a station's frame too (`kind=station`). It is how the tests
+  look for one on a recording of the transmitter.
+- `./subaudiotest band tx.wav 262 298 3 12` says how much lies in a band, in dBFS.
+- `./subaudiotest measure` makes the tables below; `./subaudiotest bench` the cost.
+
+## The tests
+
+`make NOGPIO=1 check` runs both.
+
+**`subaudiotest selftest`** (from `tests/subaudio.py`), on top of what it did:
+
+- the power byte, also for a power no byte says exactly;
+- the four frames of SUBAUDIO-INPUT.md, symbol for symbol, against the encoder in C;
+  they were made by an encoder in Python written from the documents, which first gave
+  the four frames of SUBAUDIO.md;
+- the station in words (`PortaRF, firmware 1.2.3, 5 W`);
+- those four frames as audio at -45 and -20 dBFS, through the program's receiver and
+  through the one from the documents: the same frames by both, no bit wrong, the level
+  right within 1 dB;
+- a node's frame through the program's receiver: told from a station's;
+- 20 frames under a talker, next to a 254.1 Hz tone 12 dB over the data, noise 10 dB
+  under it, after a 300 Hz high-pass: 18 at least, none wrong (it takes 20);
+- a talker and a tone with no frame: none found;
+- a station's frame at -20 dBFS through the high-pass: 43 dB less in 262 to 298 Hz, and
+  neither receiver finds a frame.
+
+**`tests/subaudio_input.py`** runs the real programs in bench mode, five at a time,
+about 40 s:
+
+| scenario | checks |
+|---|---|
+| `tailchaser-duplex`, `enabled` and `input`: a PortaRF of 5 W for 14 s with a 131.8 Hz tone, then a station with no frame | one log line; `station` in the status while it talks, empty before the first frame and after the over; the history with the station, and without one for the second over; on the transmitter only the repeater's own frames, no bit wrong, naming `ON4XXX` from the second frame on and in the tail, and nobody in the second over |
+| two `tailchaser-duplex`, `input` on and everything off, the same over | off: the station's frame is on the transmitter (the tool reads it there) and the node says nothing; on: no frame there, 42 dB less in 262 to 298 Hz, the voice as loud, the station known |
+| `tailchaser-simplex`: the short frame after a speaker high-pass, noise 12 dB under it | the log line `ON6URE/P — 0.5 W`, the history, and the over still reaches the talkgroup |
+| `tailchaser-receiver`: a SmartSPOT of 25 W next to a 254.1 Hz tone 12 dB over the data | the log line, the status while it talks, the history |
+
+## What was measured
+
+`./subaudiotest measure`: 101 frames of 8 words (4.1 s each, 550 s of audio) for every
+line, through the program's receiver. The data is at -30 dBFS. "Over the noise" is the
+data against white noise in its own 39 Hz; the noise over the whole 8 kHz is 23 dB more
+than that. Frames taken, of 101:
+
+| the data over the noise | frames alone | under a talker at -16 dBFS | and a 254.1 Hz tone 12 dB over the data | and a radio's 300 Hz high-pass after all of it |
+|---|---|---|---|---|
+| 16 dB | 101 | 101 | 101 | 101 |
+| 12 dB | 101 | 101 | 101 | 101 |
+| 10 dB | 101 | 101 | 101 | 100 |
+| 9 dB | 101 | 100 | 101 | 98 |
+| 8 dB | 98 | 98 | 93 | 97 |
+| 7 dB | 88 | 92 | 93 | 81 |
+| 6 dB | 71 | 68 | 59 | 55 |
+| 5 dB | 29 | 31 | 23 | 21 |
+| 4 dB | 9 | 9 | 7 | 2 |
+| 3 dB | 1 | 2 | 0 | 1 |
+
+- **Not one frame was wrong** in any of these, or in anything else that was run: what
+  the code and the CRC let through was what was sent.
+- **The talker and the tone cost nothing** that can be told from the spread between two
+  runs. The high-pass costs about 1 dB: it takes 4.4 dB of the data (heard at
+  -34.4 dBFS) and tilts its band.
+- **The level does not matter by itself.** Without noise, under the talker, all 101
+  frames at every level from -20 to -60 dBFS.
+- **A CTCSS tone.** 67.0, 88.5, 131.8, 250.3 and 254.1 Hz, each 12 dB and 24 dB over the
+  data, with noise 12 dB under the data: 101 of 101 every time.
+- **Hum and tones at the edge.** 250, 259, 300 and 301 Hz, level with the data and 10
+  and 20 dB over it: 11 of 11 frames every time, no bit put right.
+- **A transmitter that leaves its voice in the band**, against what the format asks, no
+  noise, the talker at -16 dBFS: 101 with the data at -20 dBFS, 88 at -30, none at -40.
+- **Nothing where there is nothing.** 20 minutes of a talker with a 254.1 Hz tone and no
+  frame: no frame. 20 minutes of noise at -20 dBFS: no frame.
+
+The talker is a made-up one (a pulse train with a pitch that wanders around 125 Hz, two
+formants, syllables). Its second harmonic sweeps through 250 to 300 Hz all the time,
+which is what the band has to fear from a voice. It is no recording of a person.
+
+In the end-to-end tests the frame came in at -30 dBFS with noise at -50 and -40 dBFS
+over the band, and at -36 dBFS after the speaker high-pass with noise 12 dB under it:
+every frame, no bit put right.
+
+## What does not work, and what was not tried
+
+- **No real radio, no real receiver.** Nothing here went through an FM transmitter, a
+  discriminator, a radio's audio filter or a sound card. The first thing to do on a node
+  is to send it a frame and read `level_db`: it says what the node's radio leaves of
+  280 Hz.
+- **An SA818 as the receiver** has its high-pass on as it comes. What it leaves at
+  280 Hz is not known. With `input = true` it can be bypassed (`[radio] filter_highpass
+  = 1`): the node takes the tone out of the audio itself.
+- **Noise as on the air.** Steady white noise only. No fading, no FM clicks near the
+  threshold, no flutter, no two stations at once.
+- **The cost on a Pi** is counted, not measured.
+- **A repeater with its receiver elsewhere.** `tailchaser-receiver` reads the frame and
+  shows it in its own log and status. The transmit site does not learn it over the
+  link: its own frame does not name the station, and its history has no station. A
+  dashboard finds it in `remote_receiver.station`. The same holds for a receiver that
+  a `tailchaser-duplex` votes with: only the station heard by the receiver in the box
+  is known there.
+- **The talkgroup's audio** was not decoded in the tests. It is the same buffer as the
+  transmitter's, which was.
+- **A web SDR** (`tailchaser-sdrreceiver`): not tried. One that cuts off at 300 Hz
+  gives nothing to read.
+- **The status page** itself does not show the station; the JSON under it does.
+- **A short over.** A frame needs 4.8 s of carrier, the short one 4.0 s. A shorter over
+  is in the history without a station.
+- **Two frames that differ in one opening** (the power was changed): each is logged; the
+  history keeps the last one.
+- **An opening the gate blocks** (no voice): a frame under it is still logged and still
+  in the history, with `pass` as `blocked`.
+- **A node's own frame on its input** (another node on a simplex frequency) is read and
+  dropped. Showing those is not done.
+- **The frames of 10 and 12 words**: taken, and the bytes to come are not shown.

@@ -21,6 +21,18 @@
 #define STATUS_HISTORY     60
 #define STATUS_NET_HISTORY 30
 
+/* What a station said of itself in a data frame under its voice
+ * ([subaudio] input, docs/SUBAUDIO-INPUT.md). call "": nothing was heard. */
+typedef struct {
+    char   call[12];
+    char   radio[24];       /* "PortaRF"; "": not said, or a type without a name */
+    int    type;            /* the number of the type, 0 = not said               */
+    char   firmware[12];    /* "1.2.3"; "": not said                              */
+    char   power_w[12];     /* "5", "0.5"; "": not said                           */
+    int    frames;          /* frames heard in this opening                       */
+    float  level_db;        /* the data as it was received, dBFS                  */
+} status_station_t;
+
 /* one squelch opening on the radio */
 typedef struct {
     time_t when;            /* wall clock at the end of the opening */
@@ -38,6 +50,7 @@ typedef struct {
     int    dtmf_digits;
     uint32_t tg;            /* talkgroup it was sent to, 0 = not sent */
     bool   sent;            /* it reached where it was going (talkgroup / repeater) */
+    status_station_t station;   /* what the station said of itself */
 } status_opening_t;
 
 /* one over that came in from the reflector */
@@ -102,6 +115,9 @@ typedef struct {
     int    n_receivers, voter_active;  /* -1 nobody, 0 the receiver here, 1+i    */
     float  siglev;                  /* 0..100                                    */
     bool   over_open;               /* an over is coming from the receiver       */
+    bool   station_decode;          /* [subaudio] input                          */
+    status_station_t station;       /* the station on the input now, by its own data frame */
+    unsigned long station_frames;   /* such frames since the start               */
     float  norm_gain_db;            /* what the normaliser is doing              */
     uint32_t tg;                    /* selected talkgroup               */
     char   talker[32];              /* who is talking on it right now   */

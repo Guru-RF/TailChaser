@@ -9,8 +9,13 @@ The format is SmartSPOT's (Guru-RF), and TailChaser sends it the same way, bit f
 bit. TailChaser gives the four bits of the header that SmartSPOT sends as 0 a meaning:
 the flags of [Header](#header-12-bits). A receiver that does not know them still takes
 the frame. This document is meant to be enough to build a receiver or another
-transmitter from. The transmitter is `src/subaudio.c`; there is no receiver in the
-program. The one in `tools/subaudiotest.c` was written from this text.
+transmitter from. The transmitter is `src/subaudio.c`. The receiver in
+`tools/subaudiotest.c` was written from this text.
+
+A user's radio can send a frame of its own under its voice, into the node: its callsign,
+its type, its firmware and its power. That is a frame of version 1, and it is in
+[SUBAUDIO-INPUT.md](SUBAUDIO-INPUT.md). The program has a receiver for it
+(`[subaudio] input`), also in `src/subaudio.c`.
 
 It took the place of the callsign tag (`[tag]`, a noise-like signal at 500 to
 2800 Hz), which is gone: an old `[tag]` section in a config is read and nothing is
@@ -118,7 +123,7 @@ is there so that the first symbol of the sync word has a symbol before it.
 
 | bits | |
 |---|---|
-| `vv` | version: 0. A receiver drops a frame of a version it does not know. |
+| `vv` | version: 0. A receiver drops a frame of a version it does not know. Version 1 is a station's own frame, with another header: [SUBAUDIO-INPUT.md](SUBAUDIO-INPUT.md). |
 | `mmm` | mode: 0 idle, 1 SvxLink, 2 D-STAR, 3 DMR, 4 YSF, 5 EchoLink, 6 AllStar, 7 another |
 | `T` | a talkgroup follows |
 | `R` | a signal report follows |
@@ -184,7 +189,8 @@ when the sender says nothing of it. `0x59` is 5 and 9; `0x0D` is S9+40 with no r
 
 **The CRC** is CRC-16/CCITT-FALSE: polynomial `0x1021`, begun at `0xFFFF`, nothing
 reflected, nothing inverted at the end (`"123456789"` gives `0x29B1`). It is taken over
-two bytes that hold the header (`0000vvmm mTRC0000`) and then the body up to the CRC.
+two bytes that hold the header (`0000vvmm mTRCXFWP`, the flags too) and then the body up to
+the CRC.
 
 ### Protection
 
@@ -376,6 +382,7 @@ This was worked out, not listened to. If it is heard too much, `level_db` goes d
     [subaudio]
     enabled  = true     # off as it comes
     level_db = -30      # RMS of the data, dB under full transmit level: -45 .. -20
+    input    = false    # read a station's own frame on the receiver: SUBAUDIO-INPUT.md
 
 The callsign is `[reflector] callsign` (ON0ABC-S on a simplex node), or `[ident]
 callsign` without one. The mode is 1, SvxLink. The test transmission (USR1, `[tx]
@@ -385,7 +392,7 @@ What a frame says, by what is on the air:
 
 | | talkgroup | station | flags |
 |---|---|---|---|
-| a station on a repeater's input, and the tail after it | the selected one | | `P`, and `X` when it clipped |
+| a station on a repeater's input, and the tail after it | the selected one | its callsign, from the moment it said it in a frame of its own (`[subaudio] input`); else none | `P`, and `X` when it clipped |
 | an over from the talkgroup | the one it is on | its callsign; a longer one than nine characters without what follows the dash | `P` on a repeater |
 | the identification or an announcement, nobody talking | the selected one | | `P` on a repeater |
 

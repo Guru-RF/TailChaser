@@ -281,6 +281,11 @@ provider      = openai     # openai (and services with the same API) | elevenlab
 enabled       = false
 level_db      = -30        # RMS of the data, dB under full transmit level:
                            # -45..-20 ([tx] level_db is added to it)
+# A user's radio can send such a frame under its own voice
+# (docs/SUBAUDIO-INPUT.md). It is read where the receiver is: set
+# [subaudio] input there. Here, input = true only takes everything below
+# 300 Hz off the audio of the receivers, so that it is never repeated.
+input         = false
 
 [dtmf]
 # The digits come from the receiver, already decoded.

@@ -110,6 +110,14 @@ open_ms       = 60         # found for this long before the squelch opens
 close_ms      = 160        # gone for this long before it closes
 highpass      = true       # filter the tone out of what is passed on (300 Hz)
 
+# A user's radio (a PortaRF, a SmartSPOT) can send a short data frame under its
+# own voice, at 260..300 Hz: its callsign, what radio it is, its firmware and
+# its power (docs/SUBAUDIO-INPUT.md). With input = true this receiver reads it:
+# a line in the log, and the station on the status page's JSON. The frame is
+# taken off the audio that goes to the repeater (everything below 300 Hz is).
+[subaudio]
+input         = false
+
 # ----------------------------------------------------------------------------
 # The squelch gate: The repeater is only opened when somebody is actually talking.
 #

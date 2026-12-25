@@ -648,6 +648,22 @@ how to receive it are in [docs/SUBAUDIO.md](docs/SUBAUDIO.md). It took the
 place of the callsign tag (`[tag]`), which is gone; an old `[tag]` section is
 ignored.
 
+`[subaudio] input = true` (false) is the other direction. A user's radio that
+knows the format (a PortaRF, a SmartSPOT) sends a frame under its own voice:
+its callsign, what radio it is, its firmware and its power. The node reads it
+on its receiver. It writes one line in the log per over (`rx: station ON4XXX —
+PortaRF, firmware 1.2.3, 5 W`), and the status JSON has the station while it
+talks (`station`) and in the last overs (`history[].station`). A repeater that
+also sends its own frame names the station in it. The frame itself is not
+sent on: with `input` on, everything below 300 Hz is taken off the audio
+before it goes to the transmitter, the talkgroup or the repeater a receiver
+serves. Nothing new goes to the reflector. It works on every program that has
+a receiver; on `tailchaser-transmitter` it only takes the frame off. The
+frame is in [docs/SUBAUDIO-INPUT.md](docs/SUBAUDIO-INPUT.md), and how it is
+built in, with what was measured, in
+[docs/SUBAUDIO-INPUT-IMPLEMENTATION.md](docs/SUBAUDIO-INPUT-IMPLEMENTATION.md).
+No radio sends it yet: it was tested with files only.
+
 ## Upgrading and replacing SvxLink
 
 One command takes the settings (and the reflector key and certificate) over,
@@ -1046,7 +1062,8 @@ src/audio.c mixer.c sa818.c serial_worker.c gpio*.c      the hardware
 src/sdr.c sdr_kiwi.inc sdr_uber.inc   the web SDR client: OpenWebRX, KiwiSDR / Web-888, UberSDR
 src/status.c       status page, the HTTP server
 src/monitor.c      listening in: the audio over a websocket
-src/subaudio.c     the data frame under the transmit audio (docs/SUBAUDIO.md)
+src/subaudio.c     the data frame under the transmit audio (docs/SUBAUDIO.md), and the
+                   receiver for a station's own frame (docs/SUBAUDIO-INPUT.md)
 src/sdr_local.inc  an SDR on the USB port: RTL-SDR, HydraSDR RFOne (the FM receiver)
 src/admin.c admin.html   the admin portal and the API
 src/level.c        the input level: what is measured, and what the gain is set for
@@ -1062,10 +1079,13 @@ tools/             offline test tools, migration scripts, sdrmon.py (web SDR
                    sdrlag.py (how far behind a web SDR is),
                    tailchaser-announce (the spoken announcements),
                    tailchaser-helper (what the admin portal does as root),
-                   subaudiotest (the data frame: a self-test, and a receiver),
+                   subaudiotest (the data frame: a self-test, a receiver, and
+                   `make`: a station's transmission as a WAV to feed to a node),
                    mixertest (the sound card's mixer, as TailChaser sets it)
 docs/              DETECTION.md (how the gate decides), API.md, SUBAUDIO.md
-                   (the data frame under the voice), the logo
+                   (the data frame under the voice), SUBAUDIO-INPUT.md (the
+                   frame a user's radio sends), SUBAUDIO-INPUT-IMPLEMENTATION.md
+                   (how the node reads it, and what was measured), the logo
 tests/             the hardware-free test suites
 ```
 

@@ -316,6 +316,13 @@ provider      = openai     # openai (and services with the same API) | elevenlab
 enabled       = false
 level_db      = -30        # RMS of the data, dB under full transmit level:
                            # -45..-20 ([tx] level_db is added to it)
+# The other way round: a user's radio (a PortaRF, a SmartSPOT) can send such a
+# frame under its own voice: its callsign, what radio it is, its firmware and
+# its power (docs/SUBAUDIO-INPUT.md). With input = true the receiver reads it:
+# a line in the log, and the station on the status page's JSON. The frame is
+# taken off the audio that goes on (everything below 300 Hz is), so it is
+# never repeated and never sent to the talkgroup.
+input         = false
 
 # ----------------------------------------------------------------------------
 # The squelch gate: Only send to the talkgroup when somebody is actually talking.

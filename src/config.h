@@ -218,6 +218,9 @@ typedef struct {
     bool  enabled;
     float level_db;         /* RMS of the data, dB under full transmit level
                              * ([tx] level_db is added): -45..-20, -30          */
+    bool  input;            /* a station's own frame under its voice is read on
+                             * the receiver, and taken off the audio that goes
+                             * on (docs/SUBAUDIO-INPUT.md): false               */
 } subaudio_config_t;
 
 /* [location] — what the reflector's dashboards and maps show of the station.

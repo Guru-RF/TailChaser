@@ -18,6 +18,14 @@
  *                       the next a second after each one ends
  *   subaudio_clear_t    a high-pass for the voice, before the limiter
  *                       (engine.c), so that nothing of it is where the data is
+ *
+ * A user's radio can send a frame of its own under its voice, on a node's
+ * input: its callsign, what radio it is, its firmware and its power
+ * (docs/SUBAUDIO-INPUT.md). That is a frame of version 1.
+ *
+ *   subaudio_station_t  what such a frame says
+ *   subaudio_dec_t      the receiver: the audio of a node's own receiver in,
+ *                       frames out (engine.c, [subaudio] input)
  */
 #ifndef TAILCHASER_SUBAUDIO_H
 #define TAILCHASER_SUBAUDIO_H
@@ -38,7 +46,9 @@
 #define SUBAUDIO_CALL       9           /* characters of a callsign */
 #define SUBAUDIO_WORDS_MAX  12          /* Golay words of the body: everything there is */
 #define SUBAUDIO_SYMS_MAX   (SUBAUDIO_RUNIN + SUBAUDIO_SYNC_SYMS + 12 * (1 + SUBAUDIO_WORDS_MAX))
-#define SUBAUDIO_VERSION    0
+#define SUBAUDIO_VERSION    0           /* a node's frame: docs/SUBAUDIO.md */
+#define SUBAUDIO_VERSION_1  1           /* the header says a kind and a length: docs/SUBAUDIO-INPUT.md */
+#define SUBAUDIO_KIND_STATION 0         /* version 1: a user's radio about itself */
 
 /* When, within a transmission. Not part of the format. */
 #define SUBAUDIO_LEAD_MS    300         /* from the key to the first frame */
@@ -88,9 +98,46 @@ typedef struct {
     uint32_t tg;
     uint8_t  mode, report, flags;
     bool     has_tg, has_report, has_remote;
+    /* a station's frame (version 1) in place of a node's: subaudio_station_wire() */
+    bool     station, st_radio;
+    uint8_t  st_power, st_type, st_more;    /* st_more: bytes after the firmware, 0, 3 or 6 */
+    uint16_t st_fw;
+    uint8_t  st_extra[6];
 } subaudio_wire_t;
 
 void subaudio_wire(const subaudio_info_t *in, subaudio_wire_t *out);
+
+/* ---- a station's frame (docs/SUBAUDIO-INPUT.md) ---- */
+
+/* The radio types that have a number. 240 to 255 are for experiments. */
+#define SUBAUDIO_TYPE_NONE       0
+#define SUBAUDIO_TYPE_PORTARF    1
+#define SUBAUDIO_TYPE_SMARTSPOT  2
+#define SUBAUDIO_TYPE_EXPERIMENT 240
+
+typedef struct {
+    char     call[SUBAUDIO_CALL + 1];
+    uint32_t power_mw;                  /* the transmitter's power in milliwatts; 0: not said */
+    bool     has_radio;                 /* the type and the firmware are in the frame */
+    uint8_t  type;                      /* SUBAUDIO_TYPE_*; 0: not said */
+    uint8_t  fw_major, fw_minor, fw_patch;  /* up to 31.31.63; 0.0.0: not said */
+    uint8_t  more;                      /* bytes after these that this code does not know: 0, 3 or 6 */
+    uint8_t  extra[6];
+} subaudio_station_t;
+
+/* The power as one byte, m * 10^(e-2) W with m 1..63 in the low six bits and
+ * e 0..3 in the top two: 10 mW to 630 W. 0: not said. And back. */
+uint8_t  subaudio_power_pack(uint32_t mw);
+uint32_t subaudio_power_unpack(uint8_t b);
+/* The name of a type; NULL for a number that has none. */
+const char *subaudio_type_name(unsigned type);
+/* "PortaRF, firmware 1.2.3, 5 W": what there is; "" when the frame says only the callsign. */
+void     subaudio_station_text(const subaudio_station_t *s, char *out, int room);
+/* "1.2.3", or "" when it is not said. */
+void     subaudio_station_fw(const subaudio_station_t *s, char out[12]);
+/* "5", "0.5", "0.01": the power in watts; "" when it is not said. */
+void     subaudio_station_watts(const subaudio_station_t *s, char out[12]);
+void     subaudio_station_wire(const subaudio_station_t *in, subaudio_wire_t *out);
 
 /* One frame, as what each symbol turns the carrier by: 0..3 for the bit pairs
  * 00, 01, 10, 11. Returns how many symbols, at most SUBAUDIO_SYMS_MAX. */
@@ -138,5 +185,29 @@ typedef struct { subaudio_sec_t sec[SUBAUDIO_CLEAR_SECTIONS]; } subaudio_clear_t
 void subaudio_clear_init(subaudio_clear_t *c, int rate);
 void subaudio_clear_reset(subaudio_clear_t *c);
 void subaudio_clear_run(subaudio_clear_t *c, int16_t *pcm, int n, int stride);
+
+/* ---- the receiver ----
+ * The audio of a receiver in, as it comes from the sound card; frames out. It
+ * brings the 280 Hz down to 0, keeps 16 values a symbol, filters them with the
+ * transmitter's pulse and looks for the sync word at every one of them. */
+typedef struct {
+    bool     station;                   /* version 1, a station about itself: `st`. Else a node's frame: `node` */
+    subaudio_info_t    node;
+    subaudio_station_t st;
+    int      mended;                    /* bits the code put right */
+    float    level_db;                  /* the RMS of the data as it was received, dBFS */
+    float    sync;                      /* how well the sync word fitted, 0..1 */
+} subaudio_heard_t;
+
+typedef struct subaudio_dec subaudio_dec_t;
+
+/* NULL: no memory, or a rate in which a symbol is no 16 whole steps (44.1 kHz). */
+subaudio_dec_t *subaudio_dec_new(int rate);
+void subaudio_dec_free(subaudio_dec_t *d);
+/* What was heard so far is forgotten (the receiver was deaf for a while). */
+void subaudio_dec_reset(subaudio_dec_t *d);
+/* n samples more. true: a frame ended in them and is in *out (at most one a
+ * call: give it no more than a second at a time). */
+bool subaudio_dec_run(subaudio_dec_t *d, const int16_t *pcm, int n, subaudio_heard_t *out);
 
 #endif /* TAILCHASER_SUBAUDIO_H */
