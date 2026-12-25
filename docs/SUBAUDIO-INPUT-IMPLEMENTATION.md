@@ -209,10 +209,9 @@ has to be agreed:
 | new | TailChaser before this (commit c83a89d) | it reads the first six bytes of the squelch message as it always did, and takes a second "open" as no change. Tried with the old program: one over, repeated whole, the link stayed up, no warning in either log |
 | TailChaser before this | new | the line is empty: nothing is learned. Tried the same way, with the same result |
 | new | either, link at 2.7 (`[uplink] proto_minor = 7`) | the squelch message of 2.7 has no line: the receiver sends none, and no second "open" either. In `make check` |
-| new | a real SvxLink (`TYPE=Net` receiver) | **not tried.** It gets a line of text in the field SvxLink itself made for one, and a second "squelch open" while the squelch is open |
 
-The last line is the one to try before such a receiver serves an SvxLink repeater.
-Until then `[subaudio] input = false` on that receiver keeps the link as it was.
+A receiver that serves a stock SvxLink repeater is not what this is for, and it was not
+tried.
 
 **The reflector** gets nothing new.
 
@@ -348,7 +347,6 @@ every frame, no bit put right.
 - **Noise as on the air.** Steady white noise only. No fading, no FM clicks near the
   threshold, no flutter, no two stations at once.
 - **The cost on a Pi** is counted, not measured.
-- **A real SvxLink at the other end of the link**: see "Over the link to a repeater".
 - **Several receivers and a vote.** The code takes the station from the receiver that
   has the over, then from the one in the box, then from any other that hears it. Only
   one receiver and one transmitter were run together; a vote between receivers that
