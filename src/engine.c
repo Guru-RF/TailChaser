@@ -72,6 +72,10 @@ struct engine {
         int16_t  acc[AUDIO_MAX_FRAME];  /* its audio, being framed */
         int      acc_n;
         unsigned long won;
+        bool     st_have;               /* this opening: it heard a station's own data frame */
+        subaudio_station_t st;
+        int      st_frames;
+        float    st_level_db;
     } rxl[CFG_MAX_RECEIVERS];
     int             n_rxl;
     struct monitor *monitor;            /* somebody may be listening in */
@@ -184,6 +188,7 @@ struct engine {
     int         st_frames;
     float       st_level_db;
     unsigned long n_station_frames;
+    bool        st_remote;              /* a receiver elsewhere has told of such a frame */
     txshape_t   shape;
     txcomp_t    comp;                   /* [tx] compress: on the speech only     */
     void      (*unkey_hook)(void *);
@@ -1428,10 +1433,38 @@ static void dtmf_command(engine_t *e, const char *cmd)
 /* receiver (a transmitter). Where the over goes depends on the role:  */
 /* the talkgroup, the repeater this receiver serves, the transmitter.  */
 
+static void station_status(status_station_t *to, const subaudio_station_t *s, int frames, float level_db);
+
+/* The station on the input now, by its own data frame: as the receiver that
+ * has the over heard it, else the receiver in this box, else any other that
+ * hears the station too. */
+static bool station_now(const engine_t *e, const subaudio_station_t **st, int *frames, float *level_db)
+{
+    const struct rxl *l = e->active > 0 && e->rxl[e->active - 1].st_have ? &e->rxl[e->active - 1] : NULL;
+    if (!l && e->st_have) {
+        *st = &e->st;
+        *frames = e->st_frames;
+        *level_db = e->st_level_db;
+        return true;
+    }
+    for (int i = 0; !l && i < e->n_rxl; i++)
+        if (e->rxl[i].open && !e->rxl[i].ignore && e->rxl[i].st_have)
+            l = &e->rxl[i];
+    if (!l)
+        return false;
+    *st = &l->st;
+    *frames = l->st_frames;
+    *level_db = l->st_level_db;
+    return true;
+}
+
 static void rx_over_begin(engine_t *e)
 {
+    const subaudio_station_t *who;
+    int   who_n;
+    float who_db;
     e->local_over = true;
-    if (!e->st_have)                    /* nobody has said who this is yet */
+    if (!station_now(e, &who, &who_n, &who_db))     /* nobody has said who this is yet */
         e->sa_station[0] = '\0';
     if (e->sin_clear_on)
         subaudio_clear_reset(&e->sin_clear);
@@ -1661,6 +1694,11 @@ static void remote_over_done(engine_t *e, int i)
     snprintf(o.pass, sizeof o.pass, "%s", e->n_rxl > 1 || e->role->rx ? e->rxl[i].name : "receiver");
     snprintf(o.would, sizeof o.would, "receiver");
     snprintf(o.looks_like, sizeof o.looks_like, "–");
+    const subaudio_station_t *who;
+    int   who_n;
+    float who_db;
+    if (station_now(e, &who, &who_n, &who_db))
+        station_status(&o.station, who, who_n, who_db);
     status_snapshot_t *d = status_lock(e->status);
     d->openings++;
     d->passed++;
@@ -1901,6 +1939,8 @@ void engine_remote_squelch(engine_t *e, int i, bool open, float siglev)
         return;
     l->open = open;
     if (open) {
+        l->st_have = false;             /* another station, until its frame says who */
+        l->st_frames = 0;
         l->opened_at = e->t_ms;
         l->acc_n = 0;
         l->ignore = e->role->tx && !e->role->repeater &&
@@ -2047,6 +2087,38 @@ static void station_listen(engine_t *e, const audio_frame_t *f)
         log_info("rx: station %s%s%s (its data frame, at %.0f dBFS, %d bits put right)", h.st.call,
                  text[0] ? " — " : "", text, (double)h.level_db, h.mended);
     }
+    if (e->uplink) {                    /* the repeater this receiver serves is told */
+        char line[128];
+        subaudio_station_line(&e->st, e->st_frames, e->st_level_db, line, sizeof line);
+        nettrx_station(e->uplink, line);
+    }
+}
+
+/* A receiver elsewhere heard the frame, and its link says so. */
+void engine_remote_station(engine_t *e, int i, const char *line)
+{
+    struct rxl *l = &e->rxl[i];
+    subaudio_station_t st;
+    int   frames;
+    float level_db;
+    if (e->block_rx || !l->open || !subaudio_station_parse(line, &st, &frames, &level_db))
+        return;
+    bool news = !l->st_have || !station_same(&l->st, &st);
+    if (frames > l->st_frames)
+        e->n_station_frames += (unsigned long)(frames - l->st_frames);
+    l->st = st;
+    l->st_have = true;
+    l->st_frames = frames;
+    l->st_level_db = level_db;
+    e->st_remote = true;
+    if (!l->ignore)
+        snprintf(e->sa_station, sizeof e->sa_station, "%s", st.call);
+    if (news) {
+        char text[64];
+        subaudio_station_text(&st, text, sizeof text);
+        log_info("rx: station %s%s%s (its data frame, heard by %s at %.0f dBFS)", st.call, text[0] ? " — " : "",
+                 text, l->name, (double)level_db);
+    }
 }
 
 static void sink_report(void *ctx, const gate_report_t *r)
@@ -2134,6 +2206,8 @@ static void sink_report(void *ctx, const gate_report_t *r)
         station_status(&o.station, &e->st, e->st_frames, e->st_level_db);
     e->st_have = false;                 /* the next opening is another station, until it says so */
     e->st_frames = 0;
+    if (e->uplink)
+        nettrx_station(e->uplink, NULL);
 
     status_snapshot_t *d = status_lock(e->status);
     d->openings++;
@@ -2482,10 +2556,13 @@ void engine_push_status(engine_t *e)
         d->receivers[i].lag_set = e->rxl[i].lag_set;
     }
     d->over_open    = e->local_over;
-    d->station_decode = e->sin != NULL;
+    d->station_decode = e->sin != NULL || e->st_remote;
     d->station_frames = e->n_station_frames;
-    if (e->st_have)
-        station_status(&d->station, &e->st, e->st_frames, e->st_level_db);
+    const subaudio_station_t *stn;
+    int   stn_n;
+    float stn_db;
+    if (station_now(e, &stn, &stn_n, &stn_db))
+        station_status(&d->station, stn, stn_n, stn_db);
     else
         memset(&d->station, 0, sizeof d->station);
     d->norm_gain_db = e->agc.gain_db;

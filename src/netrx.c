@@ -38,6 +38,7 @@ enum {
 #define CHALLENGE_LEN    20
 #define DIGEST_LEN       20
 #define MAX_MSG_LEN      4096
+#define ACTIVITY_INFO_LEN 128           /* proto >= 2.8: a line of text in the squelch message */
 #define RXBUF            (4 * MAX_MSG_LEN)
 #define TXBUF            2048
 #define CODEC_SEL_LEN    (32 + 1 + 256)     /* name, option count, options */
@@ -85,6 +86,7 @@ static void *lookup_run(void *arg)
 struct netrx {
     lookup_t *lookup;
     bool challenged;            /* the receiver asked for the key before saying OK */
+    char info[ACTIVITY_INFO_LEN];   /* the line of text of the last squelch message */
     netrx_cfg_t  cfg;
     netrx_sink_t sink;
     int   fd, state, codec;
@@ -351,10 +353,24 @@ static void handle_msg(netrx_t *n, uint32_t type, const uint8_t *pl, int len)
         n->st.rx_id = (char)pl[5];
         if (open != n->st.squelch_open) {
             n->st.squelch_open = open;
+            n->info[0] = '\0';          /* another opening: its line is news, also when it is the same */
             if (n->codec == CODEC_OPUS && n->opus && open)
                 opus_decoder_ctl(n->opus, OPUS_RESET_STATE);
             if (n->sink.squelch)
                 n->sink.squelch(n->sink.ctx, open, n->st.siglev);
+        }
+        /* RemoteTrx 2.8: a line of text about the squelch. A tailchaser-receiver
+         * puts there what the station said of itself in its data frame, and
+         * sends the message again when that changes. */
+        if (len >= 6 + ACTIVITY_INFO_LEN) {
+            char info[ACTIVITY_INFO_LEN];
+            memcpy(info, pl + 6, sizeof info);
+            info[sizeof info - 1] = '\0';
+            if (strcmp(info, n->info)) {
+                snprintf(n->info, sizeof n->info, "%s", info);
+                if (info[0] && n->sink.station)
+                    n->sink.station(n->sink.ctx, info);
+            }
         }
         break;
     }

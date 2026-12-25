@@ -64,6 +64,9 @@ void engine_remote_squelch(engine_t *e, int link, bool open, float siglev);
 void engine_remote_audio(engine_t *e, int link, const int16_t *pcm, int n);
 void engine_remote_dtmf(engine_t *e, int link, char digit, int duration_ms);
 void engine_remote_siglev(engine_t *e, int link, float siglev);
+/* The receiver heard a station's own data frame (docs/SUBAUDIO-INPUT.md): the
+ * line of text its link carries (subaudio_station_line()). */
+void engine_remote_station(engine_t *e, int link, const char *line);
 /* ...and the link itself, for the status page. */
 /* A receiver elsewhere; returns its number (the `link` of the calls above). */
 struct monitor;

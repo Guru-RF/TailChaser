@@ -35,6 +35,9 @@ typedef struct {
     void (*audio)(void *ctx, const int16_t *pcm, int n);
     void (*dtmf)(void *ctx, char digit, int duration_ms);
     void (*siglev)(void *ctx, float siglev);
+    /* the line of text in the receiver's squelch message, when it is a
+     * station's own data frame (nettrx_station()); may be NULL */
+    void (*station)(void *ctx, const char *line);
 } netrx_sink_t;
 
 typedef struct {

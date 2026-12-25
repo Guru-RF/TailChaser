@@ -12,6 +12,12 @@ same 280 Hz, the same pulse, sync word, Golay code, interleaving, scrambling and
 Only the header and the body are new. Read SUBAUDIO.md first; what is not said here is as
 it is there.
 
+**The station's frame is on the same 280 Hz as the node's frame, on purpose.** The two
+never meet. A repeater hears stations on its input frequency and sends its own frame on
+its output frequency. On a simplex frequency they share the channel but not the time:
+whoever transmits does not listen. One modulator, one receiver and one filter serve
+both directions, in the radio and in the node.
+
 **Status.** Shown in software only (`tests/subaudio_input.py`, `tools/subaudiotest.c`).
 No radio sends it yet, and no frame was received from the air. TailChaser reads it when
 `[subaudio] input = true`; it is off as it comes. How TailChaser does it, and what was
@@ -111,15 +117,23 @@ rounded to the nearest that the smallest fitting `e` says.
 
 **The type of the radio** is a number from this table. 0 is "not said".
 
-| number | radio |
-|---|---|
-| 1 | PortaRF (Guru-RF) |
-| 2 | SmartSPOT (Guru-RF) |
-| 3 to 239 | free. Ask for one with an issue or a pull request on github.com/Guru-RF/TailChaser that adds a line here. |
-| 240 to 255 | experiments and home-made radios. Never given out; a receiver shows the number. |
+| number | radio | |
+|---|---|---|
+| 1 | PortaRF (Guru-RF) | its own firmware |
+| 2 | SmartSPOT (Guru-RF) | its own firmware |
+| 3 | Radtel RT-950 Pro running Ferrite | proposed: the first radio to try this with ([SUBAUDIO-INPUT-RT950.md](SUBAUDIO-INPUT-RT950.md)) |
+| 4 to 239 | free | ask for one with an issue or a pull request on github.com/Guru-RF/TailChaser that adds a line here |
+| 240 to 255 | experiments and home-made radios | never given out; a receiver shows the number |
 
-A number stands for a product, not for one of its versions or one of its boards: the
-firmware says the rest.
+**The numbers are provisional.** 1, 2 and 3 were written down here without asking the
+makers, and no radio sends any of them yet. They may still change until one does.
+
+A number stands for **a radio together with the firmware that sends the frame**, because
+the firmware field has no room for a name. The same handheld on its maker's firmware and
+on Ferrite are two numbers: "firmware 0.9.8" means nothing without knowing whose. The
+same firmware on another radio is another number too, since it is another transmitter.
+A number does not stand for one version of the firmware or one board revision: the
+firmware field says the rest. A receiver shows number 3 as `RT-950 Pro (Ferrite)`.
 
 **The firmware** is two bytes, `M M M M M  m m m m m  p p p p p p`: major 0 to 31, minor
 0 to 31, patch 0 to 63. 1.2.3 is `0x0883`, 24.11.3 is `0xC2C3`. A number that does not
@@ -177,9 +191,10 @@ Everything a transmitter of SUBAUDIO.md has to do, and it is the same two things
 
 A radio that sends a CTCSS tone adds both. They do not touch: see below.
 
-A radio module that takes only microphone audio (an SA818 with its filters on) puts its
-own 300 Hz high-pass and pre-emphasis in the way. The data then goes out much weaker or
-not at all. It needs the module's flat input, or its filters off.
+A radio module that takes only microphone audio puts its own 300 Hz high-pass and
+pre-emphasis in the way. The data then goes out much weaker or not at all. It needs the
+module's flat input, or its filters off. For the SA818 that is `AT+SETFILTER=1,1,1`:
+pre-emphasis, high-pass and low-pass all bypassed (see the field result below).
 
 ### The level
 
@@ -219,6 +234,10 @@ while its squelch is open.
 - **It reads it on its own receiver**, on the audio as the sound card gives it, before
   the tone squelch and the gate. It takes a frame when its squelch is open at the moment
   the frame ends.
+- **It drops a node's frame.** A frame of version 0 on the input comes from another
+  node: a repeater, a hotspot, a SmartSPOT on the same frequency. It is not a station
+  about itself. The node reads it, sees the version and does nothing with it: no log
+  line above debug level, nothing in the status.
 - **It makes it known.** TailChaser writes one line in its log per over, and puts the
   station in its status (`/status.json`, `/api/v1/status`): while it talks, and in the
   list of the last overs. A dashboard shows `ON4XXX — PortaRF, firmware 1.2.3, 5 W`.
@@ -229,6 +248,9 @@ while its squelch is open.
 - **A repeater may name the station in its own frame.** TailChaser does: from the moment
   it knows the callsign, its frames carry it as the station that is heard (`C`), in the
   tail too. A listener's radio with a decoder then shows who is talking on the repeater.
+- **A receiver at another site tells its repeater.** In TailChaser the receive site reads
+  the frame and passes what it said over its link, as text; the transmit site shows it
+  and names the station as if it had heard it itself. The frame's audio does not travel.
 - **Nothing of it goes to the reflector.**
 - **It trusts it as much as a callsign said by voice.** Nothing in the frame proves who
   sent it. No access and no setting may depend on it.
@@ -255,10 +277,17 @@ transmitter to a monitor receiver.
   goes down with it: measured, the frame needed about 1 dB more. A radio that is built to keep
   a 250 Hz tone out of its speaker takes much more, and then the noise of the sound
   card decides. That is not known for any radio yet.
-- **An SA818 as the node's receiver** has such a high-pass, on as it comes (`[radio]
-  filter_highpass = 0`). How much it takes at 280 Hz was not measured. With `[subaudio]
-  input = true` TailChaser takes everything below 300 Hz off the audio itself, the tone
-  too, so the module's high-pass can be bypassed (`filter_highpass = 1`).
+- **An SA818 as the node's receiver** has such a high-pass, on as it comes. In
+  TailChaser's `[radio]` section 0 is "the filter is on" and 1 is "bypassed", for each of
+  `filter_emphasis`, `filter_highpass` and `filter_lowpass`. **A field result, from the
+  operator of the test nodes, not measured here:** on the SA818's audio output, with all
+  three bypassed in software (`filter_emphasis = 1`, `filter_highpass = 1`,
+  `filter_lowpass = 1`), 260 to 300 Hz passes without any trouble; that was watched for
+  a whole day. So that is the setting for a node that reads the frame. With the
+  emphasis bypassed the node makes the de-emphasis itself (`[audio] deemphasis = true`),
+  and with `[subaudio] input = true` it takes everything below 300 Hz off the audio
+  that goes on, a CTCSS tone too. What the SA818 leaves at 280 Hz with its high-pass on
+  is still not known.
 - **Noise.** The input of a repeater hears weak stations. Measured in white noise, of 101
   frames: all with the data 10 dB over the noise in its own band, 93 to 98 with 8 dB, 59
   to 71 with 6 dB, 7 to 9 with 4 dB. A frame that is taken is right: the Golay code and
@@ -312,7 +341,7 @@ transmitter to a monitor receiver.
   flutters loses bits in bursts; the interleaving is for that (24 bits in a row in a
   frame of 8 words), and it was not tried on such a signal.
 - **The deviation.** 80 Hz is worked out, as on the node.
-- **The numbers of the table.** 1 and 2 were given out here, without asking.
+- **The numbers of the table.** 1, 2 and 3 are provisional: written down here, without asking.
 - **How it sounds** on the repeater's input to a station that listens there.
 - **The licence to send it.** Data under voice, and a callsign sent as data, are the
   operator's to check for a given frequency and country.

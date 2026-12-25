@@ -283,8 +283,9 @@ level_db      = -30        # RMS of the data, dB under full transmit level:
                            # -45..-20 ([tx] level_db is added to it)
 # A user's radio can send such a frame under its own voice
 # (docs/SUBAUDIO-INPUT.md). It is read where the receiver is: set
-# [subaudio] input there. Here, input = true only takes everything below
-# 300 Hz off the audio of the receivers, so that it is never repeated.
+# [subaudio] input there. The receiver tells this box what the frame said,
+# and it is shown and named here whatever this key is. Here, input = true
+# only takes everything below 300 Hz off the audio of the receivers as well.
 input         = false
 
 [dtmf]

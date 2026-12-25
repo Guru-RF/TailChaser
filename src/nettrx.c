@@ -77,6 +77,7 @@ struct nettrx {
     uint64_t now_ms, last_rx_ms, last_hb_ms, accept_ms;
 
     int      mute;
+    char     info[ACTIVITY_INFO_LEN];   /* the squelch message's line of text: nettrx_station() */
     int      codec;
     OpusEncoder *opus;
     int      opus_frame;        /* samples per Opus frame */
@@ -179,6 +180,7 @@ static void send_squelch(nettrx_t *t, bool open, float siglev)
     putf(b + 1, siglev);
     b[5] = (uint8_t)t->cfg.rx_id;
     bool v28 = t->cfg.proto_major > 2 || (t->cfg.proto_major == 2 && t->minor >= 8);
+    memcpy(b + 6, t->info, ACTIVITY_INFO_LEN - 1);      /* the last byte stays 0 */
     send_msg(t, MSG_SQUELCH, b, v28 ? 6 + ACTIVITY_INFO_LEN : 6);
     t->sql_sent_open = open;
 }
@@ -455,6 +457,21 @@ void nettrx_squelch(nettrx_t *t, bool open, float siglev)
     if (!open && !t->sql_sent_open)
         return;
     send_squelch(t, open, siglev);
+}
+
+void nettrx_station(nettrx_t *t, const char *line)
+{
+    char now[ACTIVITY_INFO_LEN];
+    memset(now, 0, sizeof now);
+    if (line)
+        snprintf(now, sizeof now, "%s", line);
+    if (!memcmp(now, t->info, sizeof now))
+        return;
+    memcpy(t->info, now, sizeof now);
+    /* told at once while the repeater has our squelch as open; else with the next opening */
+    bool v28 = t->cfg.proto_major > 2 || (t->cfg.proto_major == 2 && t->minor >= 8);
+    if (now[0] && v28 && t->state == ST_READY && t->mute != MUTE_ALL && t->sql_sent_open)
+        send_squelch(t, true, t->sql_siglev);
 }
 
 void nettrx_siglev(nettrx_t *t, float siglev)

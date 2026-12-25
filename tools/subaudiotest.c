@@ -686,7 +686,30 @@ static int selftest(void)
     words_ok = words_ok && !strcmp(text, "0.5 W");
     subaudio_station_text(&MORE, text, sizeof text);
     words_ok = words_ok && !strcmp(text, "radio type 240, firmware 0.9.0");
-    check(words_ok, "in words: \"PortaRF, firmware 1.2.3, 5 W\", \"0.5 W\", \"radio type 240, firmware 0.9.0\"");
+    subaudio_station_t ferrite = { .call = "ON6URE", .power_mw = 5000, .has_radio = true,
+                                   .type = SUBAUDIO_TYPE_RT950PRO_FERRITE, .fw_major = 0, .fw_minor = 9, .fw_patch = 8 };
+    subaudio_station_text(&ferrite, text, sizeof text);
+    words_ok = words_ok && !strcmp(text, "RT-950 Pro (Ferrite), firmware 0.9.8, 5 W");
+    check(words_ok, "in words: \"PortaRF, firmware 1.2.3, 5 W\", \"0.5 W\", \"radio type 240, firmware 0.9.0\", "
+                    "\"RT-950 Pro (Ferrite), firmware 0.9.8, 5 W\"");
+    {
+        char line[128];
+        subaudio_station_t back2;
+        int fr = 0;
+        float lv = 0;
+        subaudio_station_line(&ferrite, 3, -31.5f, line, sizeof line);
+        bool ok = !strcmp(line, "tailchaser:station call=ON6URE mw=5000 type=3 fw=0.9.8 frames=3 level=-31.5") &&
+                  subaudio_station_parse(line, &back2, &fr, &lv) && same_station(&back2, &ferrite) && fr == 3 &&
+                  fabs(lv + 31.5) < 0.01;
+        subaudio_station_line(&SHORT, 1, -40.0f, line, sizeof line);
+        ok = ok && subaudio_station_parse(line, &back2, &fr, &lv) && same_station(&back2, &SHORT) && !back2.has_radio;
+        ok = ok && !subaudio_station_parse("CTCSS:88.5", &back2, &fr, &lv) &&
+             subaudio_station_parse("tailchaser:station call=on4\"x<y mw=99999999 type=999 fw=99.99.99 new=1 frames=-4 "
+                                    "level=77", &back2, &fr, &lv) &&
+             !strcmp(back2.call, "ON4?X?Y") && back2.power_mw == 630000 && back2.fw_major == 31 && back2.fw_patch == 63 &&
+             fr == 1 && lv == 0.0f;
+        check(ok, "the line of text for the link to a repeater, and back; what does not belong in it is brought to order");
+    }
 
     puts("subaudio: the program's own receiver (src/subaudio.c), and the one from the document");
     for (int k = 0; k < 4; k++)
@@ -777,7 +800,7 @@ static void usage(void)
             "  ([audio] alsa_device = file:OUT.wav) or to `listen`:\n"
             "    call=ON4XXX   the callsign in the frame\n"
             "    mw=5000       the power in milliwatts (0: not said)\n"
-            "    type=1        the radio's type: 1 PortaRF, 2 SmartSPOT, 240..255 experiments\n"
+            "    type=1        the radio's type: 1 PortaRF, 2 SmartSPOT, 3 RT-950 Pro on Ferrite, 240..255 experiments\n"
             "    fw=1.2.3      its firmware; without type and fw the short frame is made\n"
             "    data=0        no frame at all\n"
             "    level=-30     the RMS of the data, dBFS\n"

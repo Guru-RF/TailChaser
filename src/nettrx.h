@@ -61,6 +61,13 @@ void nettrx_squelch(nettrx_t *t, bool open, float siglev);
 void nettrx_siglev(nettrx_t *t, float siglev);
 void nettrx_audio(nettrx_t *t, const int16_t *pcm, int n);
 void nettrx_dtmf(nettrx_t *t, char digit, int duration_ms);
+/* What the station on the input said of itself in a data frame under its
+ * voice (subaudio_station_line()), or NULL: nothing. It travels in the
+ * squelch message's activity-info field, which RemoteTrx 2.8 has for a line
+ * of text about the squelch; a link at 2.7 has no such field and carries
+ * nothing of it. While the squelch is reported open the message is sent
+ * again when the line changes. */
+void nettrx_station(nettrx_t *t, const char *line);
 
 void nettrx_get_status(const nettrx_t *t, nettrx_status_t *out);
 

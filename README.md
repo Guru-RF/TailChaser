@@ -658,11 +658,22 @@ also sends its own frame names the station in it. The frame itself is not
 sent on: with `input` on, everything below 300 Hz is taken off the audio
 before it goes to the transmitter, the talkgroup or the repeater a receiver
 serves. Nothing new goes to the reflector. It works on every program that has
-a receiver; on `tailchaser-transmitter` it only takes the frame off. The
+a receiver. A receive site tells its transmit site what the frame said over
+their link (RemoteTrx 2.8; an older program at either end, or a link at 2.7,
+works as before and learns nothing), and the transmit site shows and names
+the station like a repeater with its own receiver. The status page has the
+station on its Receiver card and in a column of "Heard on the radio". A frame
+of another node on the input (a repeater, a hotspot) is not a station about
+itself and is dropped. The
 frame is in [docs/SUBAUDIO-INPUT.md](docs/SUBAUDIO-INPUT.md), and how it is
 built in, with what was measured, in
 [docs/SUBAUDIO-INPUT-IMPLEMENTATION.md](docs/SUBAUDIO-INPUT-IMPLEMENTATION.md).
-No radio sends it yet: it was tested with files only.
+No radio sends it yet: it was tested with files only. The first radio to try
+it with is a Radtel RT-950 Pro on Ferrite firmware:
+[docs/SUBAUDIO-INPUT-RT950.md](docs/SUBAUDIO-INPUT-RT950.md) says what that
+takes. An SA818 passes 260 to 300 Hz with its three filters bypassed (`[radio]
+filter_emphasis`, `filter_highpass` and `filter_lowpass` all 1), as seen on
+the test nodes.
 
 ## Upgrading and replacing SvxLink
 
@@ -1085,7 +1096,9 @@ tools/             offline test tools, migration scripts, sdrmon.py (web SDR
 docs/              DETECTION.md (how the gate decides), API.md, SUBAUDIO.md
                    (the data frame under the voice), SUBAUDIO-INPUT.md (the
                    frame a user's radio sends), SUBAUDIO-INPUT-IMPLEMENTATION.md
-                   (how the node reads it, and what was measured), the logo
+                   (how the node reads it, and what was measured),
+                   SUBAUDIO-INPUT-RT950.md (sending it from a Radtel RT-950
+                   Pro on Ferrite: what it takes), the logo
 tests/             the hardware-free test suites
 ```
 

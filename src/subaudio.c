@@ -87,6 +87,7 @@ const char *subaudio_type_name(unsigned type)
     switch (type) {
     case SUBAUDIO_TYPE_PORTARF:    return "PortaRF";
     case SUBAUDIO_TYPE_SMARTSPOT:  return "SmartSPOT";
+    case SUBAUDIO_TYPE_RT950PRO_FERRITE: return "RT-950 Pro (Ferrite)";
     default:                       return NULL;
     }
 }
@@ -123,6 +124,52 @@ void subaudio_station_text(const subaudio_station_t *s, char *out, int room)
         snprintf(type, sizeof type, "radio type %u", (unsigned)s->type);
     snprintf(out, (size_t)room, "%s%s%s%s%s%s%s", type, type[0] && fw[0] ? ", " : "", fw[0] ? "firmware " : "", fw,
              (type[0] || fw[0]) && w[0] ? ", " : "", w, w[0] ? " W" : "");
+}
+
+void subaudio_station_line(const subaudio_station_t *s, int frames, float level_db, char *out, int room)
+{
+    char radio[40] = "";
+    if (s->has_radio)
+        snprintf(radio, sizeof radio, " type=%u fw=%u.%u.%u", (unsigned)s->type, (unsigned)(s->fw_major & 31),
+                 (unsigned)(s->fw_minor & 31), (unsigned)(s->fw_patch & 63));
+    snprintf(out, (size_t)room, SUBAUDIO_LINE "call=%s mw=%u%s frames=%d level=%.1f", s->call, (unsigned)s->power_mw,
+             radio, frames, (double)level_db);
+}
+
+bool subaudio_station_parse(const char *line, subaudio_station_t *s, int *frames, float *level_db)
+{
+    const size_t head = sizeof SUBAUDIO_LINE - 1;
+    if (strncmp(line, SUBAUDIO_LINE, head))
+        return false;
+    memset(s, 0, sizeof *s);
+    *frames = 1;
+    *level_db = -120.0f;
+    char buf[160], *save = NULL;
+    snprintf(buf, sizeof buf, "%s", line + head);
+    for (char *tok = strtok_r(buf, " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
+        unsigned a = 0, b = 0, c = 0;
+        if (!strncmp(tok, "call=", 5)) {
+            subaudio_call_unpack(subaudio_call_pack(tok + 5), s->call);
+        } else if (!strncmp(tok, "mw=", 3)) {
+            s->power_mw = subaudio_power_unpack(subaudio_power_pack((uint32_t)strtoul(tok + 3, NULL, 10)));
+        } else if (!strncmp(tok, "type=", 5)) {
+            s->has_radio = true;
+            s->type = (uint8_t)(strtoul(tok + 5, NULL, 10) & 0xFF);
+        } else if (!strncmp(tok, "fw=", 3) && sscanf(tok + 3, "%u.%u.%u", &a, &b, &c) == 3) {
+            s->fw_major = (uint8_t)(a > 31 ? 31 : a);
+            s->fw_minor = (uint8_t)(b > 31 ? 31 : b);
+            s->fw_patch = (uint8_t)(c > 63 ? 63 : c);
+        } else if (!strncmp(tok, "frames=", 7)) {
+            long n = strtol(tok + 7, NULL, 10);
+            *frames = n < 1 ? 1 : n > 100000 ? 100000 : (int)n;
+        } else if (!strncmp(tok, "level=", 6)) {
+            double v = strtod(tok + 6, NULL);
+            *level_db = (float)(v < -120.0 ? -120.0 : v > 0.0 ? 0.0 : v);
+        }                               /* a word that came later: not for us */
+    }
+    if (!s->has_radio)
+        s->fw_major = s->fw_minor = s->fw_patch = 0;
+    return s->call[0] != '\0';
 }
 
 void subaudio_station_wire(const subaudio_station_t *in, subaudio_wire_t *out)

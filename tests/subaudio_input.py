@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS
 """Test of a station's own data frame on a node's input (docs/SUBAUDIO-INPUT.md).
 
-    python3 tests/subaudio_input.py ./subaudiotest ./tailchaser-duplex ./tailchaser-simplex ./tailchaser-receiver
+    python3 tests/subaudio_input.py ./subaudiotest ./tailchaser-duplex ./tailchaser-simplex \\
+                                    ./tailchaser-receiver ./tailchaser-transmitter
 
 A user's radio sends a frame under its voice: its callsign, what radio it is,
 its firmware and its power. `subaudiotest make` makes such a transmission as a
@@ -20,6 +21,12 @@ programs get it as their input ([audio] alsa_device = file:...).
 3. tailchaser-simplex: a short frame (callsign and power) after a radio's own
    300 Hz high-pass, in noise; the over still reaches the talkgroup.
 4. tailchaser-receiver: the log line and status.json.
+5. tailchaser-receiver and tailchaser-transmitter: the receive site reads the
+   frame and its link says so (in the squelch message's line of text,
+   RemoteTrx 2.8). The transmit site logs it, shows it, has it in its history
+   and on its status page, and names the station in its own frames.
+6. The same with the link at RemoteTrx 2.7, which has no such line: the over
+   is repeated as before and the transmit site knows nothing of the station.
 
 The programs run at the same time; about 45 s in all. Standard library only.
 """
@@ -263,6 +270,122 @@ bind = 127.0.0.1
           s["type"] == 0 and s["frames"] >= 1, f"status.json, the history: ON6URE/P, 0.5 W, nothing else ({s})")
 
 
+def scenario_split(tool, rx_exe, tx_exe, tmp, check, minor):
+    """A receive site and a transmit site: the station goes over the link (RemoteTrx 2.8), or not (2.7)."""
+    v = talker(tmp)
+    secs = 14 if minor == 8 else 8
+    make(tool, f"{tmp}/st.wav", call="ON4XXX", mw=5000, type=1, fw="1.2.3", secs=secs, voice=v,
+         ctcss=131.8, ctcssdb=-22, noise=-50)
+    ref = Reflector(tmp, proto=2, auth_key="e2e-secret")
+    port, hp_rx, hp_tx = free_port(), free_port(), free_port()
+    rx_conf = f"""[uplink]
+listen_port = {port}
+auth_key = a-link-key
+proto_minor = {minor}
+
+[radio]
+freq_rx = 431.200
+ctcss_rx = 131.8
+
+[subaudio]
+input = true
+
+[gate]
+mode = on
+
+[audio]
+alsa_device = file:pause:3000,{tmp}/st.wav,pause:20000
+
+[status]
+http_port = {hp_rx}
+bind = 127.0.0.1
+"""
+    tx_conf = f"""[reflector]
+host = 127.0.0.1:{ref.port}
+callsign = ON0TST
+auth_key = e2e-secret
+default_tg = 8
+
+[receiver]
+host = 127.0.0.1:{port}
+auth_key = a-link-key
+status_port = {hp_rx}
+
+[radio]
+freq_tx = 438.800
+bandwidth = narrow
+ctcss_tx = 131.8
+
+[tx]
+delay_ms = 200
+hang_ms = 6500
+timeout_s = 60
+
+[subaudio]
+enabled = true
+
+[ident]
+callsign = ON0TST
+interval_min = 0
+
+[audio]
+alsa_device = file:pause:1000
+tx_record = {tmp}/tx.wav
+
+[status]
+http_port = {hp_tx}
+bind = 127.0.0.1
+"""
+    rx = Node(rx_exe, tmp, "receiver", rx_conf, T0, Sa818())
+    tx = Node(tx_exe, tmp, "transmitter", tx_conf, T0, Sa818())
+    try:
+        seen = poll_station(tx, 4.0 + secs + 0.5)
+        time.sleep(max(0.0, tx.t0 + 4.0 + secs + 8.5 - time.monotonic()))
+        after = tx.status()
+        page = tx.page().decode()
+    finally:
+        rc_tx, rc_rx = tx.stop(), rx.stop()
+        ref.close()
+    check(rc_tx == 0 and rc_rx == 0, f"clean exit on SIGTERM (exit codes {rc_tx}, {rc_rx})")
+    check(after["receiver"]["proto"] == f"2.{minor}", f"the link runs RemoteTrx 2.{minor}")
+    at_rx = [l for l in rx.logtext().splitlines() if "rx: station " in l]
+    check(len(at_rx) == 1 and "rx: station ON4XXX — PortaRF, firmware 1.2.3, 5 W (its data frame, at -3" in at_rx[0],
+          f"the receive site reads the frame: {at_rx}")
+    at_tx = [l for l in tx.logtext().splitlines() if "rx: station " in l]
+    known = [s for s in seen if s["call"]]
+    h = after["history"]
+    over = [l for l in tx.logtext().splitlines() if "rx: " in l and " s from " in l]
+    rec = Recording(f"{tmp}/tx.wav")
+    if not check(len(rec.bursts) == 1 and len(over) == 1 and len(h) == 1,
+                 f"one over, repeated ({rec.bursts}, {over})"):
+        return
+    frames = within(decode(tool, f"{tmp}/tx.wav"), rec.bursts[0])
+    mine = all(f.get("kind") != "station" and f["call"] == "ON0TST" and f["flags"] == "---P" for f in frames)
+    who = [f["remote"] for f in frames]
+    if minor == 8:
+        check(len(at_tx) == 1 and "rx: station ON4XXX — PortaRF, firmware 1.2.3, 5 W (its data frame, heard by" in at_tx[0],
+              f"the transmit site learns it over the link, one log line: {at_tx}")
+        check(len(known) >= 8 and all(s["call"] == "ON4XXX" and s["radio"] == "PortaRF" and s["firmware"] == "1.2.3" and
+                                      s["power_w"] == 5 and s["decode"] for s in known) and known[-1]["frames"] == 2,
+              f"its status.json while the station talks ({known[-1:]})")
+        s = h[0].get("station", {})
+        check(after["station"]["call"] == "" and s.get("call") == "ON4XXX" and s["radio"] == "PortaRF" and
+              s["firmware"] == "1.2.3" and s["power_w"] == 5 and s["frames"] == 2 and
+              after["remote_receiver"]["history"][0]["station"]["call"] == "ON4XXX",
+              f"after the over: its history has the station, and so has the receive site's ({s})")
+        check(len(frames) >= 3 and mine and who[0] == "-" and who[-1] == "ON4XXX" and who.count("ON4XXX") >= 2,
+              f"its own frames name the station from the moment it is known, and carry none of the station's ({who})")
+        check("<th>Station</th>" in page and "stn(d.station)" in page and "stn(o.station)" in page,
+              "the status page has the station: next to the receiver, and a column in what was heard")
+    else:
+        check(not at_tx and not known and "station" not in h[0] and not after["station"]["decode"],
+              "at 2.7 the link has no place for it: the transmit site says nothing of the station")
+        check(len(frames) >= 1 and mine and all(r == "-" for r in who),
+              f"the over is repeated as before, with the transmit site's own frames ({who})")
+        check(after["remote_receiver"]["history"][0].get("station", {}).get("call") == "ON4XXX",
+              "the receive site's own status still has it")
+
+
 def scenario_receiver(tool, exe, tmp, check):
     v = talker(tmp)
     make(tool, f"{tmp}/st.wav", call="OR7F-9", mw=25000, type=2, fw="24.11.3", secs=7, voice=v,
@@ -314,6 +437,7 @@ def main():
     duplex = args[1] if len(args) > 1 else "./tailchaser-duplex"
     simplex = args[2] if len(args) > 2 else "./tailchaser-simplex"
     receiver = args[3] if len(args) > 3 else "./tailchaser-receiver"
+    transmitter = args[4] if len(args) > 4 else "./tailchaser-transmitter"
     failed = 0
     crypto_selftest()
     tmp = tempfile.mkdtemp(prefix="tailchaser-subaudio-input-")
@@ -326,7 +450,11 @@ def main():
             ("a station's data frame on tailchaser-simplex",
              lambda d, c: scenario_simplex(tool, simplex, d, c), "simplex"),
             ("a station's data frame on tailchaser-receiver",
-             lambda d, c: scenario_receiver(tool, receiver, d, c), "receiver")):
+             lambda d, c: scenario_receiver(tool, receiver, d, c), "receiver"),
+            ("a receive site tells its transmit site (RemoteTrx 2.8)",
+             lambda d, c: scenario_split(tool, receiver, transmitter, d, c, 8), "split"),
+            ("a link at RemoteTrx 2.7: as before",
+             lambda d, c: scenario_split(tool, receiver, transmitter, d, c, 7), "split27")):
         os.mkdir(f"{tmp}/{sub}")
         check = Checks(title)
 
@@ -347,7 +475,7 @@ def main():
         print("\n".join(l for l in check.lines if l.strip() not in ("ok", "FAIL")))
         if check.failed:
             failed += check.failed
-            for name in (f"{sub}/{sub}.log", f"{sub}/with/duplex.log"):
+            for name in (f"{sub}/{sub}.log", f"{sub}/with/duplex.log", f"{sub}/receiver.log", f"{sub}/transmitter.log"):
                 try:
                     print(open(f"{tmp}/{name}").read()[-3000:])
                 except OSError:

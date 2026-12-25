@@ -109,10 +109,13 @@ void subaudio_wire(const subaudio_info_t *in, subaudio_wire_t *out);
 
 /* ---- a station's frame (docs/SUBAUDIO-INPUT.md) ---- */
 
-/* The radio types that have a number. 240 to 255 are for experiments. */
+/* The radio types that have a number: a radio with the firmware that sends
+ * the frame. 240 to 255 are for experiments. The numbers are provisional
+ * (docs/SUBAUDIO-INPUT.md). */
 #define SUBAUDIO_TYPE_NONE       0
 #define SUBAUDIO_TYPE_PORTARF    1
 #define SUBAUDIO_TYPE_SMARTSPOT  2
+#define SUBAUDIO_TYPE_RT950PRO_FERRITE 3    /* Radtel RT-950 Pro running Ferrite */
 #define SUBAUDIO_TYPE_EXPERIMENT 240
 
 typedef struct {
@@ -138,6 +141,14 @@ void     subaudio_station_fw(const subaudio_station_t *s, char out[12]);
 /* "5", "0.5", "0.01": the power in watts; "" when it is not said. */
 void     subaudio_station_watts(const subaudio_station_t *s, char out[12]);
 void     subaudio_station_wire(const subaudio_station_t *in, subaudio_wire_t *out);
+/* The same as one line of text, for the link from a receiver to its repeater
+ * (nettrx.c, netrx.c): "tailchaser:station call=ON4XXX mw=5000 type=1 fw=1.2.3
+ * frames=2 level=-30.0". Without type= the frame had no type and no firmware.
+ * And back; false: not such a line. What comes over the link is not trusted:
+ * the callsign is brought to the alphabet, the numbers to their range. */
+#define SUBAUDIO_LINE "tailchaser:station "
+void     subaudio_station_line(const subaudio_station_t *s, int frames, float level_db, char *out, int room);
+bool     subaudio_station_parse(const char *line, subaudio_station_t *s, int *frames, float *level_db);
 
 /* One frame, as what each symbol turns the carrier by: 0..3 for the bit pairs
  * 00, 01, 10, 11. Returns how many symbols, at most SUBAUDIO_SYMS_MAX. */

@@ -683,6 +683,7 @@ static void rl_squelch(void *ctx, bool open, float siglev) { rl_ctx_t *c = ctx; 
 static void rl_audio(void *ctx, const int16_t *pcm, int n) { rl_ctx_t *c = ctx; engine_remote_audio(c->eng, c->link, pcm, n); }
 static void rl_dtmf(void *ctx, char digit, int ms)         { rl_ctx_t *c = ctx; engine_remote_dtmf(c->eng, c->link, digit, ms); }
 static void rl_siglev(void *ctx, float siglev)             { rl_ctx_t *c = ctx; engine_remote_siglev(c->eng, c->link, siglev); }
+static void rl_station(void *ctx, const char *line)        { rl_ctx_t *c = ctx; engine_remote_station(c->eng, c->link, line); }
 
 /* refresh_after_tx: the chip gets its filter settings again once the carrier
  * has dropped (some modules lose them next to a power amplifier). */
@@ -975,7 +976,7 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
         scopy(xcfg.codec, sizeof xcfg.codec, rcv->codec);
         xcfg.sample_rate = cfg->audio.sample_rate;
         rl_ctx[k] = (rl_ctx_t){ eng, k };
-        netrx_sink_t xs = { &rl_ctx[k], rl_squelch, rl_audio, rl_dtmf, rl_siglev };
+        netrx_sink_t xs = { &rl_ctx[k], rl_squelch, rl_audio, rl_dtmf, rl_siglev, rl_station };
         rxlinks[k] = netrx_new(&xcfg, &xs);
         if (!rxlinks[k])
             goto done;

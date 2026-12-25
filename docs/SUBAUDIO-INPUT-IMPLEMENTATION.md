@@ -18,8 +18,8 @@ from the air.
 | program | what `input = true` does |
 |---|---|
 | `tailchaser-duplex`, `tailchaser-simplex` | reads the frame on the receiver; takes it off the audio that goes on |
-| `tailchaser-receiver`, `tailchaser-sdrreceiver` | the same; the audio goes to the repeater without it |
-| `tailchaser-transmitter` | has no receiver: only takes everything below 300 Hz off the audio of its receivers |
+| `tailchaser-receiver`, `tailchaser-sdrreceiver` | the same; the audio goes to the repeater without it, and the link tells the repeater what the frame said |
+| `tailchaser-transmitter` | has no receiver of its own. It shows and names the station its receivers tell it of, whatever this key is; `input = true` here only takes everything below 300 Hz off their audio as well |
 
 It does not need `[subaudio] enabled`, the node's own frame, and that one does not need
 it. The sample rate has to be 8000, 16000, 32000 or 48000 (16000 is what every node
@@ -162,13 +162,57 @@ And in the last squelch openings, only for one that had a frame:
                  "station": {"call": "ON4XXX", "radio": "PortaRF", "type": 1,
                              "firmware": "1.2.3", "power_w": 5, "frames": 2, "level_db": -30.0}}]
 
-A transmit site already passes its receive site's whole status on as `remote_receiver`,
-so `remote_receiver.station` is there for a dashboard that asks the transmit site.
+On a node with receivers elsewhere, `station` is what the receiver that has the over
+heard; when that one heard no frame, what the receiver in the box heard, and then any
+other receiver that hears the station too. `decode` is true there from the first frame a
+receiver tells of. A transmit site also passes its receive site's whole status on as
+`remote_receiver`, as before.
 
-**The repeater's own frame.** With `[subaudio] enabled` as well, `tailchaser-duplex`
-puts the station's callsign in its frames as the station that is heard (`C`), from the
-first frame that begins after it is known, and in the tail. A station that sends no
-frame is not named, as before. The flags do not change: `P`, and `X` when it clipped.
+**The status page** (`/`) shows it in two places. The Receiver card has the station in
+front of its line while it talks: `ON4XXX — PortaRF fw 1.2.3, 5 W · level -21 dBFS …`.
+"Heard on the radio" has a column Station, with the same words for every over that had
+a frame and a dash for the others.
+
+**The repeater's own frame.** With `[subaudio] enabled` as well, a repeater
+(`tailchaser-duplex`, `tailchaser-transmitter`) puts the station's callsign in its
+frames as the station that is heard (`C`), from the first frame that begins after it is
+known, and in the tail. A station that sends no frame is not named, as before. The
+flags do not change: `P`, and `X` when it clipped.
+
+## Over the link to a repeater
+
+A `tailchaser-receiver` or `-sdrreceiver` talks to its repeater in SvxLink's RemoteTrx
+protocol. That protocol has a place for this: since version 2.8 the squelch message
+ends in a line of text about the squelch, 128 bytes ("activity info"), which TailChaser
+sent empty. The receiver now puts the station there:
+
+    tailchaser:station call=ON4XXX mw=5000 type=1 fw=1.2.3 frames=2 level=-30.0
+
+- **When.** With the squelch message that opens the over, when the frame was already in;
+  else the receiver sends the squelch message again, still "open", as soon as a frame
+  is in, and again when a later frame changes the line. That is once every 5.5 s at
+  most. Nothing is sent while the repeater has muted the receiver.
+- **The repeater's side** (`netrx.c`) reads the line from every squelch message, tells
+  the engine when it has changed (`engine_remote_station()`), and forgets it when that
+  receiver's squelch opens again. The engine logs `rx: station ON4XXX — PortaRF, firmware
+  1.2.3, 5 W (its data frame, heard by the receiver at -30 dBFS)`, once per over.
+- **What comes over the link is not trusted more than the frame was.** The callsign is
+  brought to the 40 characters of the alphabet, the numbers to their ranges, and a word
+  the repeater does not know is skipped.
+
+**Old and new together.** No message is new and none has changed its length, so nothing
+has to be agreed:
+
+| receiver | repeater | what happens |
+|---|---|---|
+| new | new, link at 2.8 | the repeater learns the station |
+| new | TailChaser before this (commit c83a89d) | it reads the first six bytes of the squelch message as it always did, and takes a second "open" as no change. Tried with the old program: one over, repeated whole, the link stayed up, no warning in either log |
+| TailChaser before this | new | the line is empty: nothing is learned. Tried the same way, with the same result |
+| new | either, link at 2.7 (`[uplink] proto_minor = 7`) | the squelch message of 2.7 has no line: the receiver sends none, and no second "open" either. In `make check` |
+| new | a real SvxLink (`TYPE=Net` receiver) | **not tried.** It gets a line of text in the field SvxLink itself made for one, and a second "squelch open" while the squelch is open |
+
+The last line is the one to try before such a receiver serves an SvxLink repeater.
+Until then `[subaudio] input = false` on that receiver keeps the link as it was.
 
 **The reflector** gets nothing new.
 
@@ -177,8 +221,9 @@ frame is not named, as before. The flags do not change: `P`, and `X` when it cli
 | | |
 |---|---|
 | `src/subaudio.h`, `src/subaudio.c` | `subaudio_station_t`, `subaudio_station_wire()` and the branch in `subaudio_frame()` that makes a frame of version 1; `subaudio_power_pack()`, `subaudio_type_name()`, `subaudio_station_text()`; the receiver `subaudio_dec_*` |
-| `src/engine.c` | `station_listen()` (the tap, the log line), `station_status()`, the high-pass in `rx_over_audio()`, the history in `sink_report()`, the callsign in `sa_heard()` |
-| `src/status.h`, `src/status.c` | `status_station_t`, and the two places in the JSON |
+| `src/engine.c` | `station_listen()` (the tap, the log line), `station_status()`, the high-pass in `rx_over_audio()`, the history in `sink_report()` and `remote_over_done()`, the callsign in `sa_heard()`, `engine_remote_station()` and `station_now()` for receivers elsewhere |
+| `src/status.h`, `src/status.c` | `status_station_t`, the two places in the JSON, and the status page (`stn()` in its script) |
+| `src/nettrx.c`, `src/netrx.c` | `nettrx_station()` on the receiver, the `station` sink on the repeater: the line of text in the squelch message |
 | `src/config.c`, `src/config.h` | `[subaudio] input` |
 | `tools/subaudiotest.c` | below |
 | `tests/subaudio_input.py` | below |
@@ -230,7 +275,7 @@ the short frame. Feed it to a node:
 - a station's frame at -20 dBFS through the high-pass: 43 dB less in 262 to 298 Hz, and
   neither receiver finds a frame.
 
-**`tests/subaudio_input.py`** runs the real programs in bench mode, five at a time,
+**`tests/subaudio_input.py`** runs the real programs in bench mode, nine at a time,
 about 40 s:
 
 | scenario | checks |
@@ -239,6 +284,8 @@ about 40 s:
 | two `tailchaser-duplex`, `input` on and everything off, the same over | off: the station's frame is on the transmitter (the tool reads it there) and the node says nothing; on: no frame there, 42 dB less in 262 to 298 Hz, the voice as loud, the station known |
 | `tailchaser-simplex`: the short frame after a speaker high-pass, noise 12 dB under it | the log line `ON6URE/P — 0.5 W`, the history, and the over still reaches the talkgroup |
 | `tailchaser-receiver`: a SmartSPOT of 25 W next to a 254.1 Hz tone 12 dB over the data | the log line, the status while it talks, the history |
+| `tailchaser-receiver` and `tailchaser-transmitter`, the link at 2.8 | the receive site reads the frame; the transmit site has one log line (`heard by the receiver`), the station in its status while it talks and in its history, the Station column on its page, its own frames naming `ON4XXX` from the second one on, none of the station's frames on the air, and one over, not two |
+| the same with the link at 2.7 | the over is repeated as before; the transmit site says nothing of the station; the receive site's own status has it |
 
 ## What was measured
 
@@ -290,29 +337,33 @@ every frame, no bit put right.
   discriminator, a radio's audio filter or a sound card. The first thing to do on a node
   is to send it a frame and read `level_db`: it says what the node's radio leaves of
   280 Hz.
-- **An SA818 as the receiver** has its high-pass on as it comes. What it leaves at
-  280 Hz is not known. With `input = true` it can be bypassed (`[radio] filter_highpass
-  = 1`): the node takes the tone out of the audio itself.
+- **An SA818 as the receiver.** A field result from the operator of the test nodes, not
+  a measurement of this work: on the SA818's output, with its three filters bypassed in
+  software, 260 to 300 Hz passes without trouble (a whole day of it). In `[radio]` that
+  is `filter_emphasis = 1`, `filter_highpass = 1`, `filter_lowpass = 1`: 0 means the
+  filter is on, 1 that it is bypassed (`sa818_set_filter()`, `AT+SETFILTER`). The node
+  then makes the de-emphasis itself (`[audio] deemphasis = true`) and, with `input =
+  true`, takes the tone out of the audio. What the module leaves at 280 Hz with its
+  high-pass on (the setting as it comes) is not known.
 - **Noise as on the air.** Steady white noise only. No fading, no FM clicks near the
   threshold, no flutter, no two stations at once.
 - **The cost on a Pi** is counted, not measured.
-- **A repeater with its receiver elsewhere.** `tailchaser-receiver` reads the frame and
-  shows it in its own log and status. The transmit site does not learn it over the
-  link: its own frame does not name the station, and its history has no station. A
-  dashboard finds it in `remote_receiver.station`. The same holds for a receiver that
-  a `tailchaser-duplex` votes with: only the station heard by the receiver in the box
-  is known there.
+- **A real SvxLink at the other end of the link**: see "Over the link to a repeater".
+- **Several receivers and a vote.** The code takes the station from the receiver that
+  has the over, then from the one in the box, then from any other that hears it. Only
+  one receiver and one transmitter were run together; a vote between receivers that
+  heard different frames was not.
 - **The talkgroup's audio** was not decoded in the tests. It is the same buffer as the
   transmitter's, which was.
 - **A web SDR** (`tailchaser-sdrreceiver`): not tried. One that cuts off at 300 Hz
   gives nothing to read.
-- **The status page** itself does not show the station; the JSON under it does.
 - **A short over.** A frame needs 4.8 s of carrier, the short one 4.0 s. A shorter over
   is in the history without a station.
 - **Two frames that differ in one opening** (the power was changed): each is logged; the
   history keeps the last one.
 - **An opening the gate blocks** (no voice): a frame under it is still logged and still
   in the history, with `pass` as `blocked`.
-- **A node's own frame on its input** (another node on a simplex frequency) is read and
-  dropped. Showing those is not done.
+- **A node's frame on the input** (version 0: another repeater, a hotspot or a SmartSPOT
+  on the frequency) is read and dropped, on purpose. It says who that node is, not who
+  the station is. A line at debug level is all there is.
 - **The frames of 10 and 12 words**: taken, and the bytes to come are not shown.
