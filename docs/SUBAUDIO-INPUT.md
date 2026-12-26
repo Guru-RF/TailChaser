@@ -215,10 +215,12 @@ between -8388608 and 8388607. So 90° north goes out one step short, and 180° e
 180° west. A receiver that shows five decimals may show the last one of a longitude one
 off: 2.89722 is sent as `0x020F6C` and comes back as 2.89721.
 
-**No fix, no frame.** A radio without a position does not send kind 1. It sends no old
-position either: the fix is one it has now. There is no value for "not known". Latitude 0
-with longitude 0 is what a GPS receiver without a fix gives, so a receiver drops a frame
-that says exactly that.
+**Where the position comes from is the radio's business.** It may be the radio's own
+GPS fix, a position from a phone paired with it, or a fixed position the operator set
+in its menu: all three may go out, and the frame does not say which. A radio with no
+position at all does not send kind 1; there is no value for "not known". Latitude 0
+with longitude 0 is what a GPS receiver without a fix gives, so a receiver drops a
+frame that says exactly that.
 
 **The byte after them** says how much the operator took off the position before it was
 sent, in its low three bits, the way APRS counts it:
@@ -319,8 +321,8 @@ the same in hertz.
   frames of one over.
 - **A radio with a position, and leave to send it, takes turns.** The first frame of an
   over is kind 0 (who and what), the next kind 1 (where), then kind 0, kind 1, and so
-  on. A radio without GPS, without a fix, or whose operator did not switch it on, sends
-  kind 0 only, as before.
+  on. A radio with no position (no GPS fix, no phone, no fixed position set), or whose
+  operator did not switch it on, sends kind 0 only, as before.
 - **So the position is there only in a long over.** The frame of 8 words ends 4.75 s
   after the carrier is up, the position begins a second later and has ended at 11.0 s.
   An over shorter than 11 s carries no position (10.2 s after the short frame). An over
