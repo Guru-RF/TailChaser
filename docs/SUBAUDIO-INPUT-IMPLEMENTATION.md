@@ -139,6 +139,11 @@ a later one says something else:
     rx: station ON6URE/P — 0.5 W (its data frame, at -36 dBFS, 0 bits put right)
     rx: station DL1ABC — radio type 240, firmware 0.9.0 (its data frame, at -31 dBFS, 2 bits put right)
 
+A station that says where it is gets one more line per over, when its first position is
+in (always five decimals; a later position in the same over is not logged again):
+
+    rx: station ON4XXX at 51.21944 N, 2.89721 E (its data frame, at -30 dBFS, 0 bits put right)
+
 The level is the RMS of the data at the sound card, so it also says how much of
 260 to 300 Hz the node's radio lets through. Tests and tools may read these lines;
 grep `tests/` before changing them.
@@ -154,7 +159,17 @@ grep `tests/` before changing them.
 - `radio`: the name of the type; `""` for a type without a name, with its number in
   `type`.
 - `power_w`: in watts, 0 when it is not said.
-- `frames`: frames taken in this squelch opening. `total_frames`: since the start.
+- `frames`: frames taken in this squelch opening, of both kinds. `total_frames`: since
+  the start.
+- `position`: only there when the station said where it is, in this squelch opening:
+
+      "position": {"lat": 51.21944, "lon": 2.89721, "ambiguity": 0, "heard": 1773490014}
+
+  `lat` and `lon` are degrees, north and east positive, five decimals. `ambiguity` is
+  the byte of the frame, 0 to 4. `heard` is the time the last position frame came in,
+  in seconds since 1970 like `t` in the history. The history has the same object in its
+  `station`. This is all an APRS report needs later: the callsign, the degrees and the
+  time. Nothing makes such a report now.
 
 And in the last squelch openings, only for one that had a frame:
 
@@ -171,7 +186,11 @@ receiver tells of. A transmit site also passes its receive site's whole status o
 **The status page** (`/`) shows it in two places. The Receiver card has the station in
 front of its line while it talks: `ON4XXX — PortaRF fw 1.2.3, 5 W · level -21 dBFS …`.
 "Heard on the radio" has a column Station, with the same words for every over that had
-a frame and a dash for the others.
+a frame and a dash for the others. A position follows the station in both places, as a
+link: `51.21944 N, 2.89721 E`, to `https://www.openstreetmap.org/?mlat=…&mlon=…`, in a
+new tab. With an ambiguity it shows fewer decimals (3, 2, 1, 0) and the map starts
+further out. The page itself loads nothing from outside: no map, no script, no image.
+Only a click on the link leaves the node, from the browser of whoever clicks.
 
 **The repeater's own frame.** With `[subaudio] enabled` as well, a repeater
 (`tailchaser-duplex`, `tailchaser-transmitter`) puts the station's callsign in its
@@ -188,6 +207,13 @@ sent empty. The receiver now puts the station there:
 
     tailchaser:station call=ON4XXX mw=5000 type=1 fw=1.2.3 frames=2 level=-30.0
 
+- **The position** is two more words at the end of the same line, ` lat=51.21944
+  lon=2.89721`, and ` amb=2` when the operator took something off. The longest line
+  there can be is 126 of the 127 characters. The repeater takes the time it learned the
+  position as `heard`. A repeater from before this skips the words it does not know
+  and works as it did (tried with the program of commit 7ffc256: the station is learned,
+  the position is not, nothing is logged as wrong). A receiver from before this drops
+  the position frame itself, as a kind it does not know.
 - **When.** With the squelch message that opens the over, when the frame was already in;
   else the receiver sends the squelch message again, still "open", as soon as a frame
   is in, and again when a later frame changes the line. That is once every 5.5 s at
@@ -219,9 +245,9 @@ tried.
 
 | | |
 |---|---|
-| `src/subaudio.h`, `src/subaudio.c` | `subaudio_station_t`, `subaudio_station_wire()` and the branch in `subaudio_frame()` that makes a frame of version 1; `subaudio_power_pack()`, `subaudio_type_name()`, `subaudio_station_text()`; the receiver `subaudio_dec_*` |
-| `src/engine.c` | `station_listen()` (the tap, the log line), `station_status()`, the high-pass in `rx_over_audio()`, the history in `sink_report()` and `remote_over_done()`, the callsign in `sa_heard()`, `engine_remote_station()` and `station_now()` for receivers elsewhere |
-| `src/status.h`, `src/status.c` | `status_station_t`, the two places in the JSON, and the status page (`stn()` in its script) |
+| `src/subaudio.h`, `src/subaudio.c` | `subaudio_station_t` (with the position: `has_pos`, `lat`, `lon`, `ambiguity`), `subaudio_station_wire()`, `subaudio_position_wire()` and the branches in `subaudio_frame()` that make a frame of version 1; `subaudio_degrees_pack()`; `subaudio_power_pack()`, `subaudio_type_name()`, `subaudio_station_text()`; the receiver `subaudio_dec_*` |
+| `src/engine.c` | `station_listen()` (the tap, the log lines, the position kept next to what kind 0 said), `station_status()`, the high-pass in `rx_over_audio()`, the history in `sink_report()` and `remote_over_done()`, the callsign in `sa_heard()`, `engine_remote_station()` and `station_now()` for receivers elsewhere |
+| `src/status.h`, `src/status.c` | `status_station_t`, the two places in the JSON (`js_position()`), and the status page (`stn()` and `pos()` in its script) |
 | `src/nettrx.c`, `src/netrx.c` | `nettrx_station()` on the receiver, the `station` sink on the repeater: the line of text in the squelch message |
 | `src/config.c`, `src/config.h` | `[subaudio] input` |
 | `tools/subaudiotest.c` | below |
@@ -240,7 +266,8 @@ makes a station's transmission as a node's receiver gives it, 16 kHz: the speech
 a CTCSS tone, white noise. `speaker=1` puts a fourth-order 300 Hz high-pass over all of
 it, as a radio's speaker output has; `rawvoice=1` leaves the voice in 260 to 300 Hz;
 `voicedb=-16` makes up a talker when there is no file; without `type` and `fw` it is
-the short frame. Feed it to a node:
+the short frame. With `lat=51.21944 lon=2.89722` every second frame is the position
+(`amb=2` for an ambiguity). Feed it to a node:
 
     [audio]
     alsa_device = file:pause:2000,st.wav,pause:5000
@@ -248,8 +275,9 @@ the short frame. Feed it to a node:
 - `./subaudiotest listen st.wav` reads a file with the program's own receiver, one line a
   frame, with the level and how well the sync word fitted.
 - `./subaudiotest decode tx.wav` does it with the receiver that was written from the
-  documents. It now knows a station's frame too (`kind=station`). It is how the tests
-  look for one on a recording of the transmitter.
+  documents. It now knows a station's frame too (`kind=station`, and `kind=position
+  call=… lat=… lon=… ambiguity=…`). It is how the tests look for one on a recording of
+  the transmitter.
 - `./subaudiotest band tx.wav 262 298 3 12` says how much lies in a band, in dBFS.
 - `./subaudiotest measure` makes the tables below; `./subaudiotest bench` the cost.
 
@@ -268,6 +296,11 @@ the short frame. Feed it to a node:
   through the one from the documents: the same frames by both, no bit wrong, the level
   right within 1 dB;
 - a node's frame through the program's receiver: told from a station's;
+- the position: degrees as 24 bits and back, with the ends; the three position frames of
+  SUBAUDIO-INPUT.md, symbol for symbol; 24 s of "who, where, who, where" through both
+  receivers, with the first position in at 10.98 s; a frame that says 0 N 0 E is not
+  taken; the position in the line of text for the link, its longest form, and a
+  position out of range;
 - 20 frames under a talker, next to a 254.1 Hz tone 12 dB over the data, noise 10 dB
   under it, after a 300 Hz high-pass: 18 at least, none wrong (it takes 20);
 - a talker and a tone with no frame: none found;
@@ -285,6 +318,13 @@ about 40 s:
 | `tailchaser-receiver`: a SmartSPOT of 25 W next to a 254.1 Hz tone 12 dB over the data | the log line, the status while it talks, the history |
 | `tailchaser-receiver` and `tailchaser-transmitter`, the link at 2.8 | the receive site reads the frame; the transmit site has one log line (`heard by the receiver`), the station in its status while it talks and in its history, the Station column on its page, its own frames naming `ON4XXX` from the second one on, none of the station's frames on the air, and one over, not two |
 | the same with the link at 2.7 | the over is repeated as before; the transmit site says nothing of the station; the receive site's own status has it |
+
+In the first and the fifth the station also says where it is. Checked there: the log
+line with the position, once; no `position` in the status before the second frame, then
+the one that was sent with the time it was heard; the same in the history; the link to
+the map in the page, and that the page loads nothing from outside; at the transmit site
+the same, learned over the link. In the fourth the station says no position, and there
+is none in the log, the status or the history.
 
 ## What was measured
 
@@ -375,6 +415,10 @@ every frame, no bit put right.
   then makes the de-emphasis itself (`[audio] deemphasis = true`) and, with `input =
   true`, takes the tone out of the audio. What the module leaves at 280 Hz with its
   high-pass on (the setting as it comes) is not known.
+- **The position in noise** was not measured apart. The tables above are for the frame
+  of 8 words (128 symbols); the position frame has 152.
+- **Nothing is done with a position** but showing it. No APRS, no distance, no map of
+  its own.
 - **Noise as on the air.** Steady white noise only. No fading, no FM clicks near the
   threshold, no flutter, no two stations at once.
 - **The cost on a Pi** is counted, not measured.

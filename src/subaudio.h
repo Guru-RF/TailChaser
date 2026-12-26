@@ -21,7 +21,8 @@
  *
  * A user's radio can send a frame of its own under its voice, on a node's
  * input: its callsign, what radio it is, its firmware and its power
- * (docs/SUBAUDIO-INPUT.md). That is a frame of version 1.
+ * (docs/SUBAUDIO-INPUT.md). That is a frame of version 1. A second kind of
+ * such a frame says where the station is, when its operator switched that on.
  *
  *   subaudio_station_t  what such a frame says
  *   subaudio_dec_t      the receiver: the audio of a node's own receiver in,
@@ -49,6 +50,7 @@
 #define SUBAUDIO_VERSION    0           /* a node's frame: docs/SUBAUDIO.md */
 #define SUBAUDIO_VERSION_1  1           /* the header says a kind and a length: docs/SUBAUDIO-INPUT.md */
 #define SUBAUDIO_KIND_STATION 0         /* version 1: a user's radio about itself */
+#define SUBAUDIO_KIND_POSITION 1        /* version 1: where that radio is */
 
 /* When, within a transmission. Not part of the format. */
 #define SUBAUDIO_LEAD_MS    300         /* from the key to the first frame */
@@ -103,6 +105,10 @@ typedef struct {
     uint8_t  st_power, st_type, st_more;    /* st_more: bytes after the firmware, 0, 3 or 6 */
     uint16_t st_fw;
     uint8_t  st_extra[6];
+    /* ...or its position (kind 1): subaudio_position_wire() */
+    bool     position;
+    int32_t  pos_lat, pos_lon;              /* 24 bits each, signed */
+    uint8_t  pos_more;                      /* the byte after them */
 } subaudio_wire_t;
 
 void subaudio_wire(const subaudio_info_t *in, subaudio_wire_t *out);
@@ -126,7 +132,26 @@ typedef struct {
     uint8_t  fw_major, fw_minor, fw_patch;  /* up to 31.31.63; 0.0.0: not said */
     uint8_t  more;                      /* bytes after these that this code does not know: 0, 3 or 6 */
     uint8_t  extra[6];
+    /* where it is: a frame of its own (kind 1), which says the callsign and this */
+    bool     has_pos;
+    double   lat, lon;                  /* degrees, north and east positive */
+    uint8_t  ambiguity;                 /* 0: as exact as the radio has it; 1..4: SUBAUDIO_AMBIGUITY */
+    int64_t  pos_heard;                 /* wall clock when it was heard; not in the frame */
 } subaudio_station_t;
+
+/* What the operator took off the position before it was sent, as APRS has
+ * it: 1 = to a tenth of a minute, 2 = a minute, 3 = ten minutes, 4 = a
+ * degree. How many decimals of a degree are then still worth showing. */
+#define SUBAUDIO_AMBIGUITY_MAX 4
+int      subaudio_position_decimals(unsigned ambiguity);
+/* Degrees as the 24 bits of the frame and back: `half` is 90 for a latitude
+ * and 180 for a longitude. */
+int32_t  subaudio_degrees_pack(double deg, double half);
+double   subaudio_degrees_unpack(int32_t v, double half);
+/* "51.21944 N, 2.89722 E" */
+void     subaudio_position_text(const subaudio_station_t *s, char *out, int room);
+/* The position frame of a station that has_pos. */
+void     subaudio_position_wire(const subaudio_station_t *in, subaudio_wire_t *out);
 
 /* The power as one byte, m * 10^(e-2) W with m 1..63 in the low six bits and
  * e 0..3 in the top two: 10 mW to 630 W. 0: not said. And back. */
@@ -143,7 +168,8 @@ void     subaudio_station_watts(const subaudio_station_t *s, char out[12]);
 void     subaudio_station_wire(const subaudio_station_t *in, subaudio_wire_t *out);
 /* The same as one line of text, for the link from a receiver to its repeater
  * (nettrx.c, netrx.c): "tailchaser:station call=ON4XXX mw=5000 type=1 fw=1.2.3
- * frames=2 level=-30.0". Without type= the frame had no type and no firmware.
+ * frames=2 level=-30.0 lat=51.21944 lon=2.89722". Without type= the frame had
+ * no type and no firmware; without lat= and lon= no position was heard.
  * And back; false: not such a line. What comes over the link is not trusted:
  * the callsign is brought to the alphabet, the numbers to their range. */
 #define SUBAUDIO_LINE "tailchaser:station "
@@ -202,7 +228,9 @@ void subaudio_clear_run(subaudio_clear_t *c, int16_t *pcm, int n, int stride);
  * brings the 280 Hz down to 0, keeps 16 values a symbol, filters them with the
  * transmitter's pulse and looks for the sync word at every one of them. */
 typedef struct {
-    bool     station;                   /* version 1, a station about itself: `st`. Else a node's frame: `node` */
+    bool     station;                   /* version 1, from a station: `st`. Else a node's frame: `node` */
+    int      kind;                      /* of a station's frame: SUBAUDIO_KIND_*. A position says only the
+                                         * callsign and where */
     subaudio_info_t    node;
     subaudio_station_t st;
     int      mended;                    /* bits the code put right */

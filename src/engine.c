@@ -2033,12 +2033,37 @@ static void station_status(status_station_t *to, const subaudio_station_t *s, in
     subaudio_station_watts(s, to->power_w);
     to->frames = frames;
     to->level_db = level_db;
+    to->has_pos = s->has_pos;
+    to->lat = s->lat;
+    to->lon = s->lon;
+    to->ambiguity = s->ambiguity;
+    to->pos_heard = (time_t)s->pos_heard;
+}
+
+/* The position is a frame of its own: what the other frame of the same station says, stays. */
+static void station_keep_pos(subaudio_station_t *to, const subaudio_station_t *from)
+{
+    to->has_pos = from->has_pos;
+    to->lat = from->lat;
+    to->lon = from->lon;
+    to->ambiguity = from->ambiguity;
+    to->pos_heard = from->pos_heard;
 }
 
 static bool station_same(const subaudio_station_t *a, const subaudio_station_t *b)
 {
     return !strcmp(a->call, b->call) && a->power_mw == b->power_mw && a->has_radio == b->has_radio &&
            a->type == b->type && a->fw_major == b->fw_major && a->fw_minor == b->fw_minor && a->fw_patch == b->fw_patch;
+}
+
+/* The repeater this receiver serves is told. */
+static void station_tell(engine_t *e)
+{
+    if (e->uplink) {
+        char line[128];
+        subaudio_station_line(&e->st, e->st_frames, e->st_level_db, line, sizeof line);
+        nettrx_station(e->uplink, line);
+    }
 }
 
 /* One frame of what the receiver gives, as it comes from the sound card:
@@ -2064,6 +2089,30 @@ static void station_listen(engine_t *e, const audio_frame_t *f)
         log_debug("rx: station %s — its data frame came with the squelch closed: not used", h.st.call);
         return;
     }
+    bool known = e->st_have && !strcmp(e->st.call, h.st.call);
+    if (h.kind == SUBAUDIO_KIND_POSITION) {         /* where it is; who and what it is, is in its other frame */
+        bool first = !known || !e->st.has_pos;
+        h.st.pos_heard = (int64_t)util_wall_time();
+        if (known)
+            station_keep_pos(&e->st, &h.st);
+        else
+            e->st = h.st;                           /* the callsign and the position: each frame stands alone */
+        e->st_have = true;
+        e->st_frames++;
+        e->st_level_db = h.level_db;
+        e->n_station_frames++;
+        snprintf(e->sa_station, sizeof e->sa_station, "%s", h.st.call);
+        if (first) {
+            char where[48];
+            subaudio_position_text(&e->st, where, sizeof where);
+            log_info("rx: station %s at %s (its data frame, at %.0f dBFS, %d bits put right)", e->st.call, where,
+                     (double)h.level_db, h.mended);
+        }
+        station_tell(e);
+        return;
+    }
+    if (known && e->st.has_pos)
+        station_keep_pos(&h.st, &e->st);
     /* the short frame after a long one of the same station: what it leaves out is still true */
     if (e->st_have && !h.st.has_radio && e->st.has_radio && !strcmp(e->st.call, h.st.call)) {
         h.st.has_radio = true;
@@ -2087,11 +2136,7 @@ static void station_listen(engine_t *e, const audio_frame_t *f)
         log_info("rx: station %s%s%s (its data frame, at %.0f dBFS, %d bits put right)", h.st.call,
                  text[0] ? " — " : "", text, (double)h.level_db, h.mended);
     }
-    if (e->uplink) {                    /* the repeater this receiver serves is told */
-        char line[128];
-        subaudio_station_line(&e->st, e->st_frames, e->st_level_db, line, sizeof line);
-        nettrx_station(e->uplink, line);
-    }
+    station_tell(e);
 }
 
 /* A receiver elsewhere heard the frame, and its link says so. */
@@ -2104,6 +2149,13 @@ void engine_remote_station(engine_t *e, int i, const char *line)
     if (e->block_rx || !l->open || !subaudio_station_parse(line, &st, &frames, &level_db))
         return;
     bool news = !l->st_have || !station_same(&l->st, &st);
+    bool had = l->st_have && l->st.has_pos && !strcmp(l->st.call, st.call);
+    /* the time of a position is when it came, or changed */
+    st.pos_heard = had && l->st.lat == st.lat && l->st.lon == st.lon ? l->st.pos_heard : (int64_t)util_wall_time();
+    if (had && !st.has_pos)
+        station_keep_pos(&st, &l->st);
+    if (news && st.has_pos && !st.has_radio && !st.power_mw && !(l->st_have && !strcmp(l->st.call, st.call)))
+        news = false;                   /* only its position so far: the line below says who */
     if (frames > l->st_frames)
         e->n_station_frames += (unsigned long)(frames - l->st_frames);
     l->st = st;
@@ -2118,6 +2170,11 @@ void engine_remote_station(engine_t *e, int i, const char *line)
         subaudio_station_text(&st, text, sizeof text);
         log_info("rx: station %s%s%s (its data frame, heard by %s at %.0f dBFS)", st.call, text[0] ? " — " : "",
                  text, l->name, (double)level_db);
+    }
+    if (st.has_pos && !had) {
+        char where[48];
+        subaudio_position_text(&st, where, sizeof where);
+        log_info("rx: station %s at %s (its data frame, heard by %s)", st.call, where, l->name);
     }
 }
 

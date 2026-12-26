@@ -662,7 +662,13 @@ a receiver. A receive site tells its transmit site what the frame said over
 their link (RemoteTrx 2.8; an older program at either end, or a link at 2.7,
 works as before and learns nothing), and the transmit site shows and names
 the station like a repeater with its own receiver. The status page has the
-station on its Receiver card and in a column of "Heard on the radio". A frame
+station on its Receiver card and in a column of "Heard on the radio". A radio
+with GPS whose operator switched it on also says where it is, in every second
+frame, so in overs of 11 s and longer. The node logs it (`rx: station ON4XXX
+at 51.21944 N, 2.89721 E`), has it in the status JSON (`station.position`:
+`lat`, `lon`, `heard`) and shows it on the status page as a link to
+openstreetmap.org. It goes nowhere else: not to APRS, not to the reflector.
+A frame
 of another node on the input (a repeater, a hotspot) is not a station about
 itself and is dropped. The
 frame is in [docs/SUBAUDIO-INPUT.md](docs/SUBAUDIO-INPUT.md), and how it is

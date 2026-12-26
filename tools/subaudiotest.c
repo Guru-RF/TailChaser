@@ -46,6 +46,9 @@
 typedef struct {
     long     at;                    /* the sample where the sync word is */
     bool     station;               /* version 1, a station about itself */
+    int      kind;                  /* ...0: who and what; 1: where */
+    double   lat, lon;
+    int      ambiguity;
     int      power_mw, type, fw[3], more;
     bool     has_radio;
     int      mode, flags;
@@ -183,9 +186,10 @@ static bool rx_frame(long m, heard_t *h)
     if (head < 0 || head >> 10 > 1) return false;
     int bytes, words;
     if (head >> 10 == 1) {          /* docs/SUBAUDIO-INPUT.md: a kind, and how many words */
-        if ((head >> 7 & 7) != 0) return false;
-        h->station = true;
+        h->kind = head >> 7 & 7;
         words = 6 + 2 * (head >> 5 & 3);
+        if (h->kind > 1 || (h->kind == 1 && words != 10)) return false;
+        h->station = true;
         bytes = words * 3 / 2;
     } else {
         h->mode = head >> 7 & 7;
@@ -214,6 +218,17 @@ static bool rx_frame(long m, heard_t *h)
     if (rx_crc(body, bytes) != (body[bytes] << 8 | body[bytes + 1])) return false;
     const uint8_t *p = body + 2;
     rx_call(p, h->call); p += 6;
+    if (h->station && h->kind == 1) {       /* where: 24 bits of 90 degrees, 24 bits of 180, one byte more */
+        long lat = (long)p[0] << 16 | (long)p[1] << 8 | p[2], lon = (long)p[3] << 16 | (long)p[4] << 8 | p[5];
+        if (lat >= 0x800000) lat -= 0x1000000;
+        if (lon >= 0x800000) lon -= 0x1000000;
+        if (!lat && !lon) return false;
+        h->lat = (double)lat * 90.0 / 8388608.0;
+        h->lon = (double)lon * 180.0 / 8388608.0;
+        h->ambiguity = (p[6] & 7) > 4 ? 4 : p[6] & 7;
+        h->at = m * HOP + TAPS / 2;
+        return true;
+    }
     if (h->station) {
         static const int UNIT[4] = { 10, 100, 1000, 10000 };
         h->power_mw = (p[0] & 63) * UNIT[p[0] >> 6];
@@ -381,6 +396,8 @@ static void speaker_highpass(double *x, long n)
 
 typedef struct {
     subaudio_wire_t wire;           /* what the frames say */
+    bool        where;              /* every second frame is `wire2`: the station's position */
+    subaudio_wire_t wire2;
     bool        data;               /* false: no frame at all */
     double      level_db;           /* the RMS of the data, dBFS */
     const int16_t *voice;           /* speech to put it under, or NULL */
@@ -410,7 +427,9 @@ static void make_air(const air_t *a, int16_t *to, long n)
     if (a->data) {
         subaudio_enc_t e;
         if (subaudio_enc_init(&e, RATE, (float)a->level_db)) {
-            for (long i = 0; i < n; i += 320) subaudio_enc_add(&e, to + i, n - i < 320 ? (int)(n - i) : 320, 1, &a->wire);
+            for (long i = 0; i < n; i += 320)   /* the first frame says who, the next where, and so on */
+                subaudio_enc_add(&e, to + i, n - i < 320 ? (int)(n - i) : 320, 1,
+                                 a->where && (e.frames & 1) ? &a->wire2 : &a->wire);
             subaudio_enc_free(&e);
         }
     }
@@ -561,7 +580,7 @@ static int bench(void)
 
 static int selftest(void)
 {
-    static int16_t air[RATE * 20];
+    static int16_t air[RATE * 24];
     static const subaudio_info_t FULL = { .call = "OR7F", .mode = SUBAUDIO_SVXLINK, .has_tg = true, .tg = 26,
                                           .has_report = true, .report = 0x09, .remote = "ON6URE" };
     static const subaudio_info_t BARE = { .call = "OR7F", .mode = SUBAUDIO_IDLE };
@@ -711,6 +730,88 @@ static int selftest(void)
         check(ok, "the line of text for the link to a repeater, and back; what does not belong in it is brought to order");
     }
 
+    puts("subaudio: a station's position (docs/SUBAUDIO-INPUT.md, kind 1)");
+    {
+        static const subaudio_station_t AT[3] = {
+            { .call = "ON4XXX", .has_pos = true, .lat = 51.21944, .lon = 2.89722 },
+            { .call = "ON6URE/P", .has_pos = true, .lat = -33.9249, .lon = 18.4241, .ambiguity = 2 },
+            { .call = "OR7F-9", .has_pos = true, .lat = 40.7128, .lon = -74.006 },
+        };
+        static const char *const AT_SYMS[3] = {
+            "03031330112330120202230320333000013020313201312222013333103300133222003310102301000212200131332121031322001110310102003102223221320123033331202330012202",
+            "03031330112330120202230320333000000020312310312232113031010131130113231302013200120212212303201120000133120110000032202113331311320230333232202222110011",
+            "03031330112330120202230320333000122220121211012321013130021211312330030320003221223023312313101333101232113130312301022211333211211213111223130133123132",
+        };
+        check(subaudio_degrees_pack(51.21944, 90.0) == 0x48D86E && subaudio_degrees_pack(2.89722, 180.0) == 0x020F6C &&
+              subaudio_degrees_pack(-33.9249, 90.0) == (int32_t)0xCFC052 - 0x1000000 &&
+              subaudio_degrees_pack(90.0, 90.0) == 8388607 && subaudio_degrees_pack(-90.0, 90.0) == -8388608 &&
+              subaudio_degrees_pack(180.0, 180.0) == 8388607 && subaudio_degrees_pack(-999.0, 180.0) == -8388608 &&
+              fabs(subaudio_degrees_unpack(0x48D86E, 90.0) - 51.21944) < 6e-6 &&
+              fabs(subaudio_degrees_unpack(subaudio_degrees_pack(-74.006, 180.0), 180.0) + 74.006) < 1.1e-5,
+              "degrees as 24 bits: a latitude in steps of 90 / 2^23, a longitude of 180 / 2^23; the ends are held");
+        for (int k = 0; k < 3; k++) {
+            subaudio_wire_t sw;
+            char where[48], got_syms[SUBAUDIO_SYMS_MAX + 1];
+            subaudio_position_wire(&AT[k], &sw);
+            nd = subaudio_frame(&sw, d);
+            for (int i = 0; i < nd; i++) got_syms[i] = (char)('0' + d[i]);
+            got_syms[nd] = '\0';
+            subaudio_position_text(&AT[k], where, sizeof where);
+            snprintf(what, sizeof what, "the document's frame: %.9s at %.40s (%d symbols)", AT[k].call, where, nd);
+            check(nd == 152 && !strcmp(got_syms, AT_SYMS[k]), what);
+        }
+        /* who, where, who, where: by both receivers */
+        subaudio_station_t both = PORTA;
+        both.has_pos = true; both.lat = 51.21944; both.lon = 2.89722;
+        air_t a = { .level_db = -30, .data = true, .where = true };
+        static subaudio_heard_t sh[8];
+        subaudio_station_wire(&both, &a.wire);
+        subaudio_position_wire(&both, &a.wire2);
+        make_air(&a, air, 24L * RATE);
+        static long when[8];
+        int mine = listen_to(air, 24L * RATE, sh, when, 8), theirs = receive(air, 24L * RATE, h, 8);
+        bool ok = mine == 4 && theirs == 4;
+        for (int i = 0; ok && i < 4; i++) {
+            ok = sh[i].station && sh[i].kind == (i & 1) && h[i].station && h[i].kind == (i & 1) &&
+                 !strcmp(sh[i].st.call, "ON4XXX") && !strcmp(h[i].call, "ON4XXX") && sh[i].mended == 0;
+            if (i & 1)
+                ok = ok && sh[i].st.has_pos && !sh[i].st.has_radio && fabs(sh[i].st.lat - 51.21944) < 6e-6 &&
+                     fabs(sh[i].st.lon - 2.89722) < 1.1e-5 && fabs(h[i].lat - sh[i].st.lat) < 1e-9 &&
+                     fabs(h[i].lon - sh[i].st.lon) < 1e-9;
+            else
+                ok = ok && same_station(&sh[i].st, &PORTA) && !sh[i].st.has_pos;
+        }
+        snprintf(what, sizeof what, "who, where, who, where in 24 s, by both receivers; the first position is in at "
+                 "%.2f s of the transmission", mine >= 2 ? (double)when[1] / RATE : 0.0);
+        check(ok && mine >= 2 && when[1] > 10 * RATE && when[1] < 12 * RATE, what);
+        subaudio_station_t null = { .call = "ON4XXX", .has_pos = true };
+        air_t z = { .level_db = -30, .data = true };
+        subaudio_position_wire(&null, &z.wire);
+        make_air(&z, air, 12L * RATE);
+        check(listen_to(air, 12L * RATE, sh, NULL, 8) == 0 && receive(air, 12L * RATE, h, 8) == 0,
+              "0 N 0 E is a receiver without a fix: such a frame is not taken");
+        char line[160], worst[160];
+        subaudio_station_t back2, far = { .call = "ON4XXXXXX", .power_mw = 630000, .has_radio = true, .type = 255,
+                                          .fw_major = 31, .fw_minor = 31, .fw_patch = 63, .has_pos = true,
+                                          .lat = -89.99999, .lon = -179.99999, .ambiguity = 4 };
+        int fr = 0;
+        float lv = 0;
+        subaudio_station_line(&both, 2, -30.0f, line, sizeof line);
+        subaudio_station_line(&far, 100000, -120.0f, worst, sizeof worst);
+        ok = !strcmp(line, "tailchaser:station call=ON4XXX mw=5000 type=1 fw=1.2.3 frames=2 level=-30.0 lat=51.21944 "
+                           "lon=2.89722") &&
+             subaudio_station_parse(line, &back2, &fr, &lv) && same_station(&back2, &PORTA) && back2.has_pos &&
+             fabs(back2.lat - 51.21944) < 6e-6 && fabs(back2.lon - 2.89722) < 1.1e-5 && back2.ambiguity == 0 &&
+             strlen(worst) < 128 && subaudio_station_parse(worst, &back2, &fr, &lv) && back2.has_pos &&
+             back2.ambiguity == 4 && back2.lon < -179.9999 &&
+             subaudio_station_parse("tailchaser:station call=ON4XXX lat=91 lon=2", &back2, &fr, &lv) && !back2.has_pos &&
+             subaudio_station_parse("tailchaser:station call=ON4XXX lat=51.2", &back2, &fr, &lv) && !back2.has_pos &&
+             subaudio_station_parse("tailchaser:station call=ON4XXX lat=nan lon=3", &back2, &fr, &lv) && !back2.has_pos;
+        snprintf(what, sizeof what, "the position in the line of text for the link, and back; the longest line is %d "
+                 "characters of 127; a position out of range is none", (int)strlen(worst));
+        check(ok, what);
+    }
+
     puts("subaudio: the program's own receiver (src/subaudio.c), and the one from the document");
     for (int k = 0; k < 4; k++)
         for (int l = 0; l < 2; l++) {
@@ -802,6 +903,8 @@ static void usage(void)
             "    mw=5000       the power in milliwatts (0: not said)\n"
             "    type=1        the radio's type: 1 PortaRF, 2 SmartSPOT, 3 RT-950 Pro on Ferrite, 240..255 experiments\n"
             "    fw=1.2.3      its firmware; without type and fw the short frame is made\n"
+            "    lat=51.21944 lon=2.89722   where it is, in degrees (south and west negative): every second\n"
+            "                  frame is then its position.  amb=2: what the operator took off, 0..4\n"
             "    data=0        no frame at all\n"
             "    level=-30     the RMS of the data, dBFS\n"
             "    secs=10       how long\n"
@@ -817,6 +920,11 @@ static void usage(void)
 static void station_line(double t, const subaudio_station_t *s, int mended, const char *more)
 {
     char fw[12];
+    if (s->has_pos && !s->has_radio && !s->power_mw) {
+        printf("%.3f kind=position call=%s lat=%.5f lon=%.5f ambiguity=%u mended=%d%s\n", t, s->call, s->lat, s->lon,
+               (unsigned)s->ambiguity, mended, more);
+        return;
+    }
     subaudio_station_fw(s, fw);
     printf("%.3f kind=station call=%s power_mw=%u type=%s%u fw=%s more=%u mended=%d%s\n", t, s->call,
            (unsigned)s->power_mw, s->has_radio ? "" : "-", (unsigned)s->type, fw[0] ? fw : "-", (unsigned)s->more,
@@ -853,6 +961,9 @@ static int make(int argc, char **argv)
             s.fw_major = (uint8_t)(f0 > 31 ? 31 : f0); s.fw_minor = (uint8_t)(f1 > 31 ? 31 : f1);
             s.fw_patch = (uint8_t)(f2 > 63 ? 63 : f2); s.has_radio = true;
         }
+        else if (IS("lat")) { s.lat = atof(val); s.has_pos = true; }
+        else if (IS("lon")) { s.lon = atof(val); s.has_pos = true; }
+        else if (IS("amb")) s.ambiguity = (uint8_t)atoi(val);
         else if (IS("data")) a.data = atoi(val) != 0;
         else if (IS("level")) a.level_db = atof(val);
         else if (IS("secs")) secs = atof(val);
@@ -875,6 +986,10 @@ static int make(int argc, char **argv)
     long n = (long)(secs * RATE);
     int16_t *air = malloc(sizeof(int16_t) * (size_t)n);
     subaudio_station_wire(&s, &a.wire);
+    if (s.has_pos) {
+        a.where = true;
+        subaudio_position_wire(&s, &a.wire2);
+    }
     make_air(&a, air, n);
     int rc = wav_save(argv[2], air, (int)n, RATE);
     free(air);
@@ -927,7 +1042,9 @@ int main(int argc, char **argv)
             int got = receive(pcm, n, h, 512);
             for (int i = 0; i < got; i++) {
                 if (h[i].station) {
-                    subaudio_station_t s = { .power_mw = (uint32_t)h[i].power_mw, .has_radio = h[i].has_radio,
+                    subaudio_station_t s = { .has_pos = h[i].kind == 1, .lat = h[i].lat, .lon = h[i].lon,
+                                             .ambiguity = (uint8_t)h[i].ambiguity,
+                                             .power_mw = (uint32_t)h[i].power_mw, .has_radio = h[i].has_radio,
                                              .type = (uint8_t)h[i].type, .fw_major = (uint8_t)h[i].fw[0],
                                              .fw_minor = (uint8_t)h[i].fw[1], .fw_patch = (uint8_t)h[i].fw[2],
                                              .more = (uint8_t)h[i].more };

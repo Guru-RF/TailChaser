@@ -28,9 +28,15 @@ programs get it as their input ([audio] alsa_device = file:...).
 6. The same with the link at RemoteTrx 2.7, which has no such line: the over
    is repeated as before and the transmit site knows nothing of the station.
 
+In 1 and 5 the station also says where it is: every second frame is its
+position (kind 1). The log line, `station.position` in status.json and in the
+history, the link to a map on the status page, and the same at the transmit
+site. In 3 and 4 it does not, and there is no position anywhere.
+
 The programs run at the same time; about 45 s in all. Standard library only.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +67,25 @@ def talker(tmp):
     top = max(abs(x) for x in base)
     write_wav(f"{tmp}/voice.wav", [x * 0.4 / top for x in base])
     return f"{tmp}/voice.wav"
+
+
+LAT, LON = 51.21944, 2.89722
+WHERE = re.compile(r"rx: station \S+ at \d")
+
+
+def who_lines(log):
+    """The log lines that say who the station is; those that say where are apart."""
+    return [l for l in log.splitlines() if "rx: station " in l and not WHERE.search(l)]
+
+
+def where_lines(log):
+    return [l for l in log.splitlines() if WHERE.search(l)]
+
+
+def is_here(p, t0, t1):
+    """A position of status.json: the one that was sent, heard between t0 and t1 seconds after the start."""
+    return (p is not None and abs(p["lat"] - LAT) < 2e-5 and abs(p["lon"] - LON) < 3e-5 and p["ambiguity"] == 0 and
+            T0 + t0 <= p["heard"] <= T0 + t1)
 
 
 def poll_station(node, until):
@@ -117,7 +142,7 @@ bind = 127.0.0.1
 def scenario_duplex(tool, exe, tmp, check):
     v = talker(tmp)
     # a PortaRF of 5 W: the frame 30 dB under full level, a 131.8 Hz tone, some noise
-    make(tool, f"{tmp}/st.wav", call="ON4XXX", mw=5000, type=1, fw="1.2.3", secs=14, voice=v,
+    make(tool, f"{tmp}/st.wav", call="ON4XXX", mw=5000, type=1, fw="1.2.3", lat=LAT, lon=LON, secs=14, voice=v,
          ctcss=131.8, ctcssdb=-22, noise=-50)
     make(tool, f"{tmp}/plain.wav", data=0, secs=4, voice=v, ctcss=131.8, ctcssdb=-22, noise=-50)
     ref = Reflector(tmp, proto=2, auth_key="e2e-secret")
@@ -130,23 +155,37 @@ def scenario_duplex(tool, exe, tmp, check):
         between = node.status()
         time.sleep(max(0.0, node.t0 + 38.5 - time.monotonic()))
         after = node.status()
+        page = node.page().decode()
     finally:
         rc = node.stop()
         ref.close()
     check(rc == 0, f"clean exit on SIGTERM (exit code {rc})")
     log = node.logtext()
     check("subaudio: listening for a station's own data frame" in log, "the log says the input is listened to")
-    said = [l for l in log.splitlines() if "rx: station " in l]
+    said = who_lines(log)
+    at = where_lines(log)
+    check(len(at) == 1 and "rx: station ON4XXX at 51.21944 N, 2.89721 E (its data frame, at -3" in at[0],
+          f"one log line for where it is: {at}")
     check(len(said) == 1 and "rx: station ON4XXX — PortaRF, firmware 1.2.3, 5 W (its data frame, at -3" in said[0]
           and "0 bits put right" in said[0], f"one log line for the over: {said}")
-    check(seen and all(s["decode"] for s in seen) and seen[0]["call"] == "" and seen[0]["power_w"] == 0,
-          "status.json: listening, and nobody known before the first frame")
+    live = seen[next((i for i, s in enumerate(seen) if s["decode"]), len(seen)):]    # from the first status the node made
+    check(live and all(s["decode"] for s in live) and live[0]["call"] == "" and live[0]["power_w"] == 0,
+          f"status.json: listening, and nobody known before the first frame ({seen[:2]})")
     known = [s for s in seen if s["call"]]
     check(len(known) >= 8 and all(s["call"] == "ON4XXX" and s["radio"] == "PortaRF" and s["type"] == 1 and
                                   s["firmware"] == "1.2.3" and s["power_w"] == 5 for s in known) and
           known[-1]["frames"] == 2 and -31.5 < known[-1]["level_db"] < -28.5,
           f"status.json while it talks: ON4XXX, PortaRF, 1.2.3, 5 W, two frames at -30 dBFS ({known[-1:]})")
+    check(known and "position" not in known[0] and is_here(known[-1].get("position"), 10, 18) and
+          sum("position" in s for s in known) >= 3,
+          f"its position: not before its second frame, then {LAT} N {LON} E with the time it was heard")
     h = between["history"]
+    check(len(h) == 1 and is_here(h[0].get("station", {}).get("position"), 10, 18),
+          "the history keeps the position with the station")
+    check('function pos(s)' in page and 'https://www.openstreetmap.org/?mlat=' in page and
+          "pos(d.station)" in page and "pos(o.station)" in page and
+          not re.search(r"<(script|link|img|iframe)[^>]*(src|href)=[\"']?https?:", page),
+          "the status page links the position to a map, and loads nothing from outside itself")
     check(between["station"]["call"] == "" and len(h) == 1 and h[0].get("station", {}).get("call") == "ON4XXX" and
           h[0]["station"]["radio"] == "PortaRF" and h[0]["station"]["firmware"] == "1.2.3" and
           h[0]["station"]["power_w"] == 5 and h[0]["station"]["frames"] == 2 and h[0]["pass"] == "speech",
@@ -274,8 +313,9 @@ def scenario_split(tool, rx_exe, tx_exe, tmp, check, minor):
     """A receive site and a transmit site: the station goes over the link (RemoteTrx 2.8), or not (2.7)."""
     v = talker(tmp)
     secs = 14 if minor == 8 else 8
+    where = {"lat": LAT, "lon": LON} if minor == 8 else {}
     make(tool, f"{tmp}/st.wav", call="ON4XXX", mw=5000, type=1, fw="1.2.3", secs=secs, voice=v,
-         ctcss=131.8, ctcssdb=-22, noise=-50)
+         ctcss=131.8, ctcssdb=-22, noise=-50, **where)
     ref = Reflector(tmp, proto=2, auth_key="e2e-secret")
     port, hp_rx, hp_tx = free_port(), free_port(), free_port()
     rx_conf = f"""[uplink]
@@ -348,10 +388,10 @@ bind = 127.0.0.1
         ref.close()
     check(rc_tx == 0 and rc_rx == 0, f"clean exit on SIGTERM (exit codes {rc_tx}, {rc_rx})")
     check(after["receiver"]["proto"] == f"2.{minor}", f"the link runs RemoteTrx 2.{minor}")
-    at_rx = [l for l in rx.logtext().splitlines() if "rx: station " in l]
+    at_rx = who_lines(rx.logtext())
     check(len(at_rx) == 1 and "rx: station ON4XXX — PortaRF, firmware 1.2.3, 5 W (its data frame, at -3" in at_rx[0],
           f"the receive site reads the frame: {at_rx}")
-    at_tx = [l for l in tx.logtext().splitlines() if "rx: station " in l]
+    at_tx = who_lines(tx.logtext())
     known = [s for s in seen if s["call"]]
     h = after["history"]
     over = [l for l in tx.logtext().splitlines() if "rx: " in l and " s from " in l]
@@ -377,8 +417,17 @@ bind = 127.0.0.1
               f"its own frames name the station from the moment it is known, and carry none of the station's ({who})")
         check("<th>Station</th>" in page and "stn(d.station)" in page and "stn(o.station)" in page,
               "the status page has the station: next to the receiver, and a column in what was heard")
+        w_rx, w_tx = where_lines(rx.logtext()), where_lines(tx.logtext())
+        check(len(w_rx) == 1 and len(w_tx) == 1 and
+              "rx: station ON4XXX at 51.21944 N, 2.89721 E (its data frame, heard by" in w_tx[0],
+              f"where it is: read at the receive site, and the transmit site learns it over the link ({w_tx})")
+        check("position" not in known[0] and is_here(known[-1].get("position"), 11, 19) and
+              is_here(s.get("position"), 11, 19) and
+              is_here(after["remote_receiver"]["history"][0]["station"].get("position"), 11, 19),
+              f"the transmit site's status.json and history have the position ({known[-1].get('position')})")
     else:
-        check(not at_tx and not known and "station" not in h[0] and not after["station"]["decode"],
+        check(not at_tx and not where_lines(tx.logtext()) and not known and "station" not in h[0] and
+              not after["station"]["decode"],
               "at 2.7 the link has no place for it: the transmit site says nothing of the station")
         check(len(frames) >= 1 and mine and all(r == "-" for r in who),
               f"the over is repeated as before, with the transmit site's own frames ({who})")
@@ -429,6 +478,8 @@ bind = 127.0.0.1
     s = st["history"][0].get("station", {}) if st["history"] else {}
     check(s.get("call") == "OR7F-9" and s["firmware"] == "24.11.3" and s["type"] == 2,
           f"status.json, the history ({s})")
+    check(known and all("position" not in k for k in known) and "position" not in s and
+          not where_lines(node.logtext()), "a station that does not say where it is: no position anywhere")
 
 
 def main():

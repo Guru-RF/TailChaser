@@ -188,6 +188,8 @@ get a paragraph that allows a sender of constant size and says how it steps.
 | power | the level Low/Mid/High and a table in tenths of a watt, made for the APRS beacon: 0.5, 2.5 and 9.0 W on 2 m, 1, 5 and 10 W elsewhere (`crates/ferrite-app/src/aprs_live.rs:193-197`) | all of these fit the power byte exactly |
 | firmware | the version from Cargo, `0.9.18` (`crates/ferrite-core/src/lib.rs:107`) | fits: up to 31.31.63. It has to be split into three numbers at build time |
 | type | one build is one radio: RT-950 Pro or RM-08 (`crates/ferrite-core/src/model.rs:9-61`) | see below |
+| position (kind 1) | the GPS module is an ATGM336H on a UART; `drivers/nmea` reads its sentences into `lat_e7` and `lon_e7`, degrees times 10^7, south and west negative (`drivers/nmea/src/lib.rs:3-6`, `32-33`), with `has_fix()` (`124-127`). The app sees it as `Fix { pos, age_s, … }` (`crates/ferrite-app/src/data.rs:361-380`, made in `crates/ferrite-app/src/gpsdata.rs:402-424`) | `v = lat_e7 × 2^23 / (90 × 10^7)`, in 64-bit integers. Three things to decide there: `fix()` also gives the phone's position and the fixed position of menu 0 6 9 when there is no fix, and whether those may go out; how old a fix may be (the APRS beacon has such a rule, `crates/ferrite-app/src/aprs_live.rs:1628-1633`); and menu 0 6 8 can switch the GPS off while transmitting (`crates/ferrite-app/src/settings.rs:352-353`), which is fine for a fix taken at key-up |
+| how exact (kind 1) | the APRS beacon already has "position ambiguity", 0 (exact) to 4 digits dropped (`crates/ferrite-app/src/aprs.rs:67-68`) | the same five values as the byte of kind 1. Sending a position under the voice needs a setting of its own, off as it comes: it is not the APRS beacon |
 
 ## The type byte
 

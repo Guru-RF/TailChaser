@@ -30,10 +30,10 @@ What is open is in [What is not known](#what-is-not-known).
 |---|---|
 | Signal | as SUBAUDIO.md: π/4-DQPSK, 31.25 symbols a second, 280 Hz, 260.5 to 299.5 Hz |
 | Marking | header version 1; a node's frame is version 0 |
-| Says | callsign; power; radio type; firmware |
-| Frame | 4.10 s with all of it; 3.33 s with callsign and power only |
+| Says | callsign; power; radio type; firmware. In a second frame, when the operator switched it on: where the station is |
+| Frame | 4.10 s with all of it; 3.33 s with callsign and power only; 4.86 s for the position |
 | Level | 80 Hz RMS deviation: 30 dB under the 2500 Hz of a full voice peak |
-| When | the first frame 300 ms after the carrier is up, the next one a second after each ends, only while the operator talks |
+| When | the first frame 300 ms after the carrier is up, the next one a second after each ends, only while the operator talks. With a position: who, where, who, where |
 | The node | reads it, logs it, shows it, and does not send it on |
 
 ## How a station's frame is told from a node's
@@ -57,7 +57,7 @@ it is and how long it is, so that formats to come need no version of their own.
 | bits | |
 |---|---|
 | `vv` | version: `01` |
-| `kkk` | kind: 0 is a station about itself. 1 to 7 are not given out yet. |
+| `kkk` | kind: 0 is a station about itself. 1 is where it is. 2 to 7 are not given out yet. |
 | `nn` | how many Golay words the body has: 0 is 6, 1 is 8, 2 is 10, 3 is 12 |
 | `fffff` | for the kind to use. Kind 0 does not use them: sent as 0, not looked at. |
 
@@ -177,6 +177,94 @@ All four were made by an encoder in Python that was written from the two documen
 alone. It first gave the four frames of SUBAUDIO.md. `tools/subaudiotest.c` holds the
 transmitter of `src/subaudio.c` to these four, and two receivers take them back.
 
+## The station's position: kind 1
+
+A radio that knows where it is can say so, in a frame of its own. **It does so only when
+its operator has switched that on.** It is off as the radio comes. Whoever switches it
+on should know who can see it: everybody who can receive the repeater's input, and
+everybody who can open the status page of a node that reads it. A node shows it there,
+on its own page, and passes it to nobody.
+
+| bytes | |
+|---|---|
+| 6 | the callsign of the station, as in kind 0 |
+| 3 | the latitude |
+| 3 | the longitude |
+| 1 | how much the operator took off the position |
+| 2 | CRC |
+
+| the frame | bytes with the CRC | words N | header | symbols | seconds |
+|---|---|---|---|---|---|
+| callsign, latitude, longitude ("the position") | 15 | 10 | `0x4C0` | 152 | 4.86 |
+
+The header is version 1, kind 1, `nn` = 2 (ten words), and `fffff` = 0. Kind 1 does not
+use the five `f` bits: sent as 0, not looked at. A receiver takes a frame of kind 1 only
+with ten words; another length is a format to come, and it drops that.
+
+**The callsign is in it again**, so that the frame stands alone. A node that missed the
+frame of kind 0 still knows whose position this is.
+
+**The latitude** is a 24-bit number with a sign (two's complement, the top byte first):
+degrees = `v × 90 / 2^23`, north positive. One step is 1.2 m.
+
+**The longitude** is the same with 180 for 90: degrees = `v × 180 / 2^23`, east positive.
+One step is 2.4 m at the equator, 1.5 m at 51° north.
+
+To make them: `v = round(degrees × 2^23 / 90)` and `round(degrees × 2^23 / 180)`, held
+between -8388608 and 8388607. So 90° north goes out one step short, and 180° east as
+180° west. A receiver that shows five decimals may show the last one of a longitude one
+off: 2.89722 is sent as `0x020F6C` and comes back as 2.89721.
+
+**No fix, no frame.** A radio without a position does not send kind 1. It sends no old
+position either: the fix is one it has now. There is no value for "not known". Latitude 0
+with longitude 0 is what a GPS receiver without a fix gives, so a receiver drops a frame
+that says exactly that.
+
+**The byte after them** says how much the operator took off the position before it was
+sent, in its low three bits, the way APRS counts it:
+
+| value | the position is given to | about |
+|---|---|---|
+| 0 | all the radio has | metres |
+| 1 | a tenth of a minute | 185 m |
+| 2 | a minute | 1.9 km |
+| 3 | ten minutes | 19 km |
+| 4 | a degree | 111 km |
+
+The radio rounds latitude and longitude down to that before it packs them; the byte
+only tells the receiver, so that it does not show digits that mean nothing, and so that
+an APRS report made from it later can say the same. 5, 6 and 7 are read as 4. The top
+five bits are for later: sent as 0, not looked at.
+
+It is one byte and not a height, a speed or a course because the frame is already the
+longest a radio sends, and because where the station is, and how exactly it wants that
+known, is what a map needs first.
+
+### Frames to check an implementation against
+
+`ON4XXX` at 51.21944° N, 2.89722° E. Header `0x4C0`, as Golay `0x4C0878`. Body
+`5B9C6458F000 48D86E 020F6C 00 133D`. Words `5B92D2 C64B8D 58F4D1 000000 48DA5B 86E94E
+0206CD F6CE97 0018EB 33D2CC`. 152 symbols:
+
+    0303 1330112330120202
+    230320333000013020313201312222013333103300133222003310102301000212200131332121031322001110310102003102223221320123033331202330012202
+
+`ON6URE/P` at 33.92490° S, 18.42410° E, given to a minute (2). Body `5B9E39556BC0 CFC052
+0D1A01 02 47D5`. 152 symbols:
+
+    0303 1330112330120202
+    230320333000000020312310312232113031010131130113231302013200120212212303201120000133120110000032202113331311320230333232202222110011
+
+`OR7F-9` at 40.71280° N, 74.00600° W. Body `5C376B968800 39E714 CB5F9E 00 43D7`. 152
+symbols:
+
+    0303 1330112330120202
+    230320333000122220121211012321013130021211312330030320003221223023312313101333101232113130312301022211333211211213111223130133123132
+
+A receiver gives them back as 51.21944 N 2.89721 E, 33.92490 S 18.42409 E and
+40.71280 N 74.00601 W. They were made by the same encoder in Python as the frames
+above, after it had given all eight of those again.
+
 ## What the radio has to do
 
 Everything a transmitter of SUBAUDIO.md has to do, and it is the same two things:
@@ -229,6 +317,15 @@ the same in hertz.
   accepted: a kerchunk needs no name.
 - **Each frame says what is true when it begins.** The power may change between two
   frames of one over.
+- **A radio with a position, and leave to send it, takes turns.** The first frame of an
+  over is kind 0 (who and what), the next kind 1 (where), then kind 0, kind 1, and so
+  on. A radio without GPS, without a fix, or whose operator did not switch it on, sends
+  kind 0 only, as before.
+- **So the position is there only in a long over.** The frame of 8 words ends 4.75 s
+  after the carrier is up, the position begins a second later and has ended at 11.0 s.
+  An over shorter than 11 s carries no position (10.2 s after the short frame). An over
+  of 23 s carries it twice. That is accepted: who is talking comes first, and a station
+  that says more than a few words is placed.
 
 These times are a habit, as in SUBAUDIO.md. A node takes a frame whenever one comes
 while its squelch is open.
@@ -245,6 +342,12 @@ while its squelch is open.
 - **It makes it known.** TailChaser writes one line in its log per over, and puts the
   station in its status (`/status.json`, `/api/v1/status`): while it talks, and in the
   list of the last overs. A dashboard shows `ON4XXX — PortaRF, firmware 1.2.3, 5 W`.
+- **It shows a position where it shows the station, and nowhere else.** TailChaser
+  writes one more line in its log, puts the position in its status with the time it was
+  heard, and its own status page shows it next to the station as a link to a map. It
+  does not send it to APRS, to the reflector or to anybody else. It is kept as degrees
+  with the callsign and the time, which is what an APRS report would need, should a
+  node ever make one; that would be a new setting of the node, off as it comes.
 - **It does not send it on.** The repeater's transmitter, the talkgroup and the link to
   another site get the over without the frame. Everything below 300 Hz is taken off
   with the high-pass every transmitter of this format has. A frame that went out again
@@ -328,11 +431,23 @@ transmitter to a monitor receiver.
 - **A burst before or after the voice** (MDC-1200, FFSK, DTMF). It is heard, it needs the
   channel for itself, and it is over before a node's squelch has opened, or it makes
   the over longer.
-- **The locator, a position, a status text.** Not now: they make the frame longer and say
-  more about the operator than a callsign does. The frames of 10 and 12 words and the
-  kinds 1 to 7 are where they would go.
+- **The position in every frame.** It was left out at first, because it says more about
+  the operator than a callsign does. It is in now, because it was asked for: a node can
+  show where its users are, and pass that to APRS one day. It became a frame of its own
+  (kind 1) and not six more bytes in kind 0, for two reasons. A radio without GPS, and
+  an operator who does not want it, send exactly what they sent before. And the frame
+  that says who is talking stays as short as it was, so it is still in 4.75 s after
+  the carrier is up.
+- **The position first, or in every over.** The position waits for the second frame,
+  so a short over has none. Sending it first would name the station 5 s later in every
+  over. A node takes the two kinds in any order, so this is the radio's habit and can
+  change without a new format.
+- **Height, speed, course, an APRS symbol.** Not now: one byte was left, and it says how
+  exact the position is. The five `f` bits of kind 1 and the kinds 2 to 7 are where
+  more would go.
+- **The locator, a status text.** Not now. The kinds 2 to 7 are where they would go.
 - **Sending it to the reflector.** The talkgroup learns who talks from the node's login.
-  What a station says of itself stays at the node.
+  What a station says of itself stays at the node, its position too.
 
 ## What is not known
 

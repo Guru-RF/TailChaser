@@ -126,14 +126,51 @@ void subaudio_station_text(const subaudio_station_t *s, char *out, int room)
              (type[0] || fw[0]) && w[0] ? ", " : "", w, w[0] ? " W" : "");
 }
 
+int subaudio_position_decimals(unsigned ambiguity)
+{
+    static const int DEC[SUBAUDIO_AMBIGUITY_MAX + 1] = { 5, 3, 2, 1, 0 };
+    return DEC[ambiguity > SUBAUDIO_AMBIGUITY_MAX ? SUBAUDIO_AMBIGUITY_MAX : ambiguity];
+}
+
+int32_t subaudio_degrees_pack(double deg, double half)
+{
+    if (!(deg >= -half)) deg = -half;           /* also what is no number */
+    if (deg > half) deg = half;
+    long v = lrint(deg * 8388608.0 / half);
+    return (int32_t)(v > 8388607 ? 8388607 : v < -8388608 ? -8388608 : v);
+}
+
+double subaudio_degrees_unpack(int32_t v, double half) { return (double)v * half / 8388608.0; }
+
+void subaudio_position_text(const subaudio_station_t *s, char *out, int room)
+{
+    snprintf(out, (size_t)room, "%.5f %c, %.5f %c", fabs(s->lat), s->lat < 0 ? 'S' : 'N', fabs(s->lon),
+             s->lon < 0 ? 'W' : 'E');
+}
+
+void subaudio_position_wire(const subaudio_station_t *in, subaudio_wire_t *out)
+{
+    memset(out, 0, sizeof *out);
+    out->station = out->position = true;
+    out->call = subaudio_call_pack(in->call);
+    out->pos_lat = subaudio_degrees_pack(in->lat, 90.0);
+    out->pos_lon = subaudio_degrees_pack(in->lon, 180.0);
+    out->pos_more = in->ambiguity > SUBAUDIO_AMBIGUITY_MAX ? SUBAUDIO_AMBIGUITY_MAX : in->ambiguity;
+}
+
 void subaudio_station_line(const subaudio_station_t *s, int frames, float level_db, char *out, int room)
 {
-    char radio[40] = "";
+    char radio[40] = "", where[56] = "";
     if (s->has_radio)
         snprintf(radio, sizeof radio, " type=%u fw=%u.%u.%u", (unsigned)s->type, (unsigned)(s->fw_major & 31),
                  (unsigned)(s->fw_minor & 31), (unsigned)(s->fw_patch & 63));
-    snprintf(out, (size_t)room, SUBAUDIO_LINE "call=%s mw=%u%s frames=%d level=%.1f", s->call, (unsigned)s->power_mw,
-             radio, frames, (double)level_db);
+    if (s->has_pos) {
+        int n = snprintf(where, sizeof where, " lat=%.5f lon=%.5f", s->lat, s->lon);
+        if (s->ambiguity && n > 0 && n < (int)sizeof where)
+            snprintf(where + n, sizeof where - (size_t)n, " amb=%u", (unsigned)s->ambiguity);
+    }
+    snprintf(out, (size_t)room, SUBAUDIO_LINE "call=%s mw=%u%s frames=%d level=%.1f%s", s->call,
+             (unsigned)s->power_mw, radio, frames, (double)level_db, where);
 }
 
 bool subaudio_station_parse(const char *line, subaudio_station_t *s, int *frames, float *level_db)
@@ -145,10 +182,21 @@ bool subaudio_station_parse(const char *line, subaudio_station_t *s, int *frames
     *frames = 1;
     *level_db = -120.0f;
     char buf[160], *save = NULL;
+    double lat = 0.0, lon = 0.0;
+    int    got_pos = 0;
     snprintf(buf, sizeof buf, "%s", line + head);
     for (char *tok = strtok_r(buf, " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
         unsigned a = 0, b = 0, c = 0;
-        if (!strncmp(tok, "call=", 5)) {
+        if (!strncmp(tok, "lat=", 4)) {
+            lat = strtod(tok + 4, NULL);
+            got_pos |= 1;
+        } else if (!strncmp(tok, "lon=", 4)) {
+            lon = strtod(tok + 4, NULL);
+            got_pos |= 2;
+        } else if (!strncmp(tok, "amb=", 4)) {
+            unsigned long v = strtoul(tok + 4, NULL, 10);
+            s->ambiguity = (uint8_t)(v > SUBAUDIO_AMBIGUITY_MAX ? SUBAUDIO_AMBIGUITY_MAX : v);
+        } else if (!strncmp(tok, "call=", 5)) {
             subaudio_call_unpack(subaudio_call_pack(tok + 5), s->call);
         } else if (!strncmp(tok, "mw=", 3)) {
             s->power_mw = subaudio_power_unpack(subaudio_power_pack((uint32_t)strtoul(tok + 3, NULL, 10)));
@@ -169,6 +217,14 @@ bool subaudio_station_parse(const char *line, subaudio_station_t *s, int *frames
     }
     if (!s->has_radio)
         s->fw_major = s->fw_minor = s->fw_patch = 0;
+    /* through the frame's own numbers: in range, and no finer than a frame can say */
+    if (got_pos == 3 && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0 && (lat != 0.0 || lon != 0.0)) {
+        s->has_pos = true;
+        s->lat = subaudio_degrees_unpack(subaudio_degrees_pack(lat, 90.0), 90.0);
+        s->lon = subaudio_degrees_unpack(subaudio_degrees_pack(lon, 180.0), 180.0);
+    } else {
+        s->ambiguity = 0;
+    }
     return s->call[0] != '\0';
 }
 
@@ -225,7 +281,17 @@ int subaudio_frame(const subaudio_wire_t *w, uint8_t dibit[SUBAUDIO_SYMS_MAX])
     uint8_t  body[2 + 6 + 3 + 1 + 6 + 2 + 2];
     int      n = 2;
     n += put48(body + n, w->call);
-    if (w->station) {
+    if (w->station && w->position) {
+        /* where a station is: version 1, kind 1, ten words. Three bytes of latitude, three of longitude, one more. */
+        head = (unsigned)SUBAUDIO_VERSION_1 << 10 | (unsigned)SUBAUDIO_KIND_POSITION << 7 | 2u << 5;
+        body[n++] = (uint8_t)((uint32_t)w->pos_lat >> 16);
+        body[n++] = (uint8_t)((uint32_t)w->pos_lat >> 8);
+        body[n++] = (uint8_t)w->pos_lat;
+        body[n++] = (uint8_t)((uint32_t)w->pos_lon >> 16);
+        body[n++] = (uint8_t)((uint32_t)w->pos_lon >> 8);
+        body[n++] = (uint8_t)w->pos_lon;
+        body[n++] = w->pos_more;
+    } else if (w->station) {
         /* a station about itself (docs/SUBAUDIO-INPUT.md): version 1, the kind, and how many words follow.
          * The body is whole words: 7, 10, 13 or 16 bytes and the CRC. */
         int more = w->st_more >= 6 ? 6 : w->st_more >= 3 ? 3 : 0, radio = w->st_radio || more;
@@ -682,7 +748,8 @@ static bool dec_body(const subaudio_dec_t *d, struct cand *c, subaudio_heard_t *
                    : 6 + 3 * (int)(c->head >> 6 & 1) + (int)(c->head >> 5 & 1) + 6 * (int)(c->head >> 4 & 1) + 2;
     if (crc16(body, bytes) != (body[bytes] << 8 | body[bytes + 1]))
         return false;
-    if (v1 && (c->head >> 7 & 7) != SUBAUDIO_KIND_STATION)
+    int kind = v1 ? (int)(c->head >> 7 & 7) : 0;
+    if (v1 && kind != SUBAUDIO_KIND_STATION && !(kind == SUBAUDIO_KIND_POSITION && bytes - 2 == 13))
         return false;                               /* a kind that came later: a good frame, and not for us */
 
     memset(out, 0, sizeof *out);
@@ -691,7 +758,22 @@ static bool dec_body(const subaudio_dec_t *d, struct cand *c, subaudio_heard_t *
     out->sync = c->fit;
     /* at the middle of a symbol the pulses of a signal of RMS 1 add up to DEC_LOOKS / sqrt(2) */
     out->level_db = (float)(20.0 * log10(level / (12 * words) * sqrt(2.0) / DEC_LOOKS / 32768.0 + 1e-12));
-    if (v1) {
+    if (v1 && kind == SUBAUDIO_KIND_POSITION) {
+        subaudio_station_t *s = &out->st;
+        int32_t lat = (int32_t)((uint32_t)p[6] << 16 | (uint32_t)p[7] << 8 | p[8]);
+        int32_t lon = (int32_t)((uint32_t)p[9] << 16 | (uint32_t)p[10] << 8 | p[11]);
+        if (lat & 0x800000) lat -= 0x1000000;
+        if (lon & 0x800000) lon -= 0x1000000;
+        if (!lat && !lon)
+            return false;                           /* 0 N 0 E: a receiver without a fix; such a frame says nothing */
+        out->station = true;
+        out->kind = kind;
+        subaudio_call_unpack(get48(p), s->call);
+        s->has_pos = true;
+        s->lat = subaudio_degrees_unpack(lat, 90.0);
+        s->lon = subaudio_degrees_unpack(lon, 180.0);
+        s->ambiguity = (uint8_t)((p[12] & 7) > SUBAUDIO_AMBIGUITY_MAX ? SUBAUDIO_AMBIGUITY_MAX : p[12] & 7);
+    } else if (v1) {
         subaudio_station_t *s = &out->st;
         out->station = true;
         subaudio_call_unpack(get48(p), s->call);

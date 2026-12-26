@@ -31,6 +31,10 @@ typedef struct {
     char   power_w[12];     /* "5", "0.5"; "": not said                           */
     int    frames;          /* frames heard in this opening                       */
     float  level_db;        /* the data as it was received, dBFS                  */
+    bool   has_pos;         /* it said where it is (its operator switched that on) */
+    double lat, lon;        /* degrees, north and east positive                   */
+    int    ambiguity;       /* 0 = as exact as the radio has it, 1..4 as APRS     */
+    time_t pos_heard;       /* wall clock when that frame was heard               */
 } status_station_t;
 
 /* one squelch opening on the radio */

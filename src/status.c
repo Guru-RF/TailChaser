@@ -56,7 +56,7 @@ static const char PAGE[] =
 ".tag{font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.28em;color:var(--mut);margin-top:6px}"
 ".call{margin-left:auto;font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}"
 ".sub{color:var(--mut);margin:0 0 18px;font-size:13px}"
-"footer{color:var(--mut);font-size:12px;margin-top:18px}footer a{color:var(--acc);text-decoration:none}"
+"footer{color:var(--mut);font-size:12px;margin-top:18px}footer a,a.map{color:var(--acc);text-decoration:none}"
 ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:12px}"
 ".card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}"
 ".k{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}"
@@ -132,6 +132,11 @@ static const char PAGE[] =
 "function hm(t){return t?new Date(t*1000).toLocaleTimeString():'–'}"
 "function stn(s){if(!s||!s.call)return '';const a=[((s.radio||(s.type?'radio type '+s.type:''))+(s.firmware?' fw '+s.firmware:'')).trim(),"
 "s.power_w?s.power_w+' W':''].filter(x=>x).join(', ');return s.call+(a?' — '+a:'')}"
+/* where the station said it is: a link to a map, made of numbers only. Nothing is fetched until it is clicked. */
+"function pos(s){const p=s&&s.position;if(!p||!s.call)return '';const n=[5,3,2,1,0][p.ambiguity]??0,la=(+p.lat).toFixed(5),lo=(+p.lon).toFixed(5);"
+"return ' <a class=map target=_blank rel=\"noopener noreferrer\" title=\"where the station said it is, heard '+hm(p.heard)+'\" "
+"href=\"https://www.openstreetmap.org/?mlat='+la+'&mlon='+lo+'#map='+[15,13,11,8,6][p.ambiguity||0]+'/'+la+'/'+lo+'\">'+"
+"Math.abs(p.lat).toFixed(n)+(p.lat<0?' S, ':' N, ')+Math.abs(p.lon).toFixed(n)+(p.lon<0?' W':' E')+'</a>'}"
 "function dur(s){return s<90?s.toFixed(0)+' s':s<5400?(s/60).toFixed(0)+' min':(s/3600).toFixed(1)+' h'}"
 "const SL=['1','2','3','4','5','6','7','8','9','+10','+20','+30','+40','+50','+60'];"
 "$('smb').innerHTML=SL.map((x,i)=>'<b class='+(i<4?'g':i<9?'y':'rd')+'></b>').join('');"
@@ -172,9 +177,9 @@ static const char PAGE[] =
 "l.waiting_for_cert?'the reflector sysop has to sign the request of '+l.callsign:(l.host?'retrying '+l.host:'looking for the reflector');"
 "$('cmon').style.display=d.monitor?'':'none';$('mr_tx').style.display=h.tx?'':'none';"
 "meter(d,g,x);if(h.rxlink){$('rx').innerHTML=!rv.connected?pill('bad','receiver not connected'):rv.squelch?pill('ok','station on the input'):pill('idle','quiet');"
-"$('rxs').textContent=(stn(d.station)?stn(d.station)+' · ':'')+rv.peer+(rv.connected?' · '+rv.codec+' · RemoteTrx '+rv.proto:'')}else{"
+"$('rxs').innerHTML=(stn(d.station)?E(stn(d.station))+pos(d.station)+' · ':'')+E(rv.peer+(rv.connected?' · '+rv.codec+' · RemoteTrx '+rv.proto:''))}else{"
 "$('rx').innerHTML=g.lockout_left_ms>0?pill('bad','input closed — kerchunks, open again in '+Math.ceil(g.lockout_left_ms/1000)+' s'):x.keyed&&!h.repeater?pill('idle','deaf — transmitting'):g.open?pill('ok','voice — to the '+dest):g.cos?pill('warn','carrier — listening for a voice'):pill('idle','quiet');"
-"$('rxs').textContent=(stn(d.station)?stn(d.station)+' · ':'')+(g.cos?('level '+g.level_db.toFixed(0)+' dBFS'+(g.rssi>=0?' · RSSI '+g.rssi:'')+(g.voiced?' · voiced':'')+"
+"$('rxs').innerHTML=(stn(d.station)?E(stn(d.station))+pos(d.station)+' · ':'')+E(g.cos?('level '+g.level_db.toFixed(0)+' dBFS'+(g.rssi>=0?' · RSSI '+g.rssi:'')+(g.voiced?' · voiced':'')+"
 "(d.ctcss.detect?' · tone '+d.ctcss.level_db.toFixed(0)+' dBFS, '+d.ctcss.snr_db.toFixed(0)+' dB clear':'')):"
 "(g.hold_left_ms>0?'in conversation for another '+Math.ceil(g.hold_left_ms/1000)+' s':'squelch closed'))}"
 "$('lvl').style.width=(g.cos&&h.rx?Math.max(0,Math.min(100,(g.level_db+70)*100/70)):0)+'%';"
@@ -191,7 +196,7 @@ static const char PAGE[] =
 "$('rows').innerHTML=d.history.map(o=>{const blocked=o.pass=='blocked',wb=o.pass=='ungated'&&o.analysed&&o.would=='blocked';"
 "return '<tr><td>'+hm(o.t)+'</td><td class=r>'+(o.ms/1000).toFixed(2)+' s</td><td>'+"
 "(blocked?pill('bad','blocked'):!o.sent?pill('warn','not sent'):wb?pill('warn',(o.tg?'TG '+o.tg:'passed')+' · would block'):pill('ok',(o.tg?'TG '+o.tg:'passed')+(o.would=='ungated'||o.would=='receiver'?'':' · '+o.would)))+'</td><td>'+"
-"(E(stn(o.station))||'–')+'</td><td>'+"
+"(E(stn(o.station))+pos(o.station)||'–')+'</td><td>'+"
 "(o.analysed?E(o.like):'–')+(o.dtmf?' + DTMF':'')+'</td><td class=r>'+(o.speech_at_ms>=0?o.speech_at_ms+' ms':'–')+'</td><td class=r>'+"
 "(o.analysed?o.voiced_ms+' ms':'–')+'</td><td class=r>'+(o.analysed?o.level_db.toFixed(0)+' dBFS':'–')+'</td><td class=r>'+(o.rssi>=0?o.rssi:'–')+'</td></tr>'}).join('')"
 "||'<tr><td colspan=9 style=\"color:var(--mut)\">Nothing received yet.</td></tr>';"
@@ -259,6 +264,13 @@ static const char *js(const char *s, char *out, size_t cap)
 }
 
 #define B(x) ((x) ? "true" : "false")
+
+static void js_position(sbuf_t *b, const status_station_t *s)
+{
+    if (s->has_pos)
+        sb_printf(b, ",\"position\":{\"lat\":%.5f,\"lon\":%.5f,\"ambiguity\":%d,\"heard\":%ld}", s->lat, s->lon,
+                  s->ambiguity, (long)s->pos_heard);
+}
 
 static size_t build_json(status_t *s, char *out, size_t cap)
 {
@@ -342,11 +354,13 @@ static size_t build_json(status_t *s, char *out, size_t cap)
     {
         char s1[40], s2[80], s3[40], s4[40];
         sb_printf(&b, "\"station\":{\"decode\":%s,\"call\":\"%s\",\"radio\":\"%s\",\"type\":%d,"
-                      "\"firmware\":\"%s\",\"power_w\":%s,\"frames\":%d,\"level_db\":%.1f,\"total_frames\":%lu},",
+                      "\"firmware\":\"%s\",\"power_w\":%s,\"frames\":%d,\"level_db\":%.1f,\"total_frames\":%lu",
                   B(d->station_decode), js(d->station.call, s1, sizeof s1), js(d->station.radio, s2, sizeof s2),
                   d->station.type, js(d->station.firmware, s3, sizeof s3),
                   d->station.power_w[0] ? js(d->station.power_w, s4, sizeof s4) : "0", d->station.frames,
                   (double)(d->station.call[0] ? d->station.level_db : -120.0f), d->station_frames);
+        js_position(&b, &d->station);
+        sb_printf(&b, "},");
     }
     sb_printf(&b, "\"totals\":{\"openings\":%lu,\"passed\":%lu,\"blocked\":%lu,\"blocked_noise\":%lu,"
                   "\"blocked_silence\":%lu,\"blocked_tone\":%lu,\"would_block\":%lu,"
@@ -368,11 +382,13 @@ static size_t build_json(status_t *s, char *out, size_t cap)
         if (o->station.call[0]) {       /* the station said who it is, in a data frame under its voice */
             char s1[40], s2[80], s3[40], s4[40];
             sb_printf(&b, ",\"station\":{\"call\":\"%s\",\"radio\":\"%s\",\"type\":%d,\"firmware\":\"%s\","
-                          "\"power_w\":%s,\"frames\":%d,\"level_db\":%.1f}",
+                          "\"power_w\":%s,\"frames\":%d,\"level_db\":%.1f",
                       js(o->station.call, s1, sizeof s1), js(o->station.radio, s2, sizeof s2), o->station.type,
                       js(o->station.firmware, s3, sizeof s3),
                       o->station.power_w[0] ? js(o->station.power_w, s4, sizeof s4) : "0", o->station.frames,
                       (double)o->station.level_db);
+            js_position(&b, &o->station);
+            sb_printf(&b, "}");
         }
         sb_printf(&b, "}");
     }
