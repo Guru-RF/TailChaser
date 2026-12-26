@@ -24,6 +24,28 @@ Ferrite's source, it is Ferrite's own bench result, not ours.
 So: worth a bench test, not yet worth writing the feature. The bench test is small
 and Ferrite already has the pieces for it.
 
+**Keep the chip's transmit high-pass on for the voice.** The BK4829's transmit audio
+has five stages, each of which software can switch off: the 300 Hz high-pass (REG_2B
+bit 2), the 3 kHz low-pass (bit 1), the pre-emphasis (bit 0), the microphone AGC
+(REG_19 bit 15) and the ALC (REG_7D bit 6) (`crates/ferrite-core/src/txfilters.rs`,
+`crates/ferrite-app/src/term/debug.rs`,
+`crates/ferrite-app/src/settings.rs`, Ferrite's own "voice filters" settings). Switching
+the high-pass off opens 260 to 300 Hz to the data, but to the voice too, and a voice
+there spoils the frame: with recorded speech at a normal level and no high-pass, only
+a quarter to a half of the frames were read at the format's -30 dBFS; with a 300 Hz
+high-pass of the 2nd or 4th order, six to nine in ten; with one 40 dB down at 300 Hz,
+all of them (SUBAUDIO-INPUT-IMPLEMENTATION.md, "A recorded voice"). So the data must be
+added after that high-pass with the high-pass on, or the data goes at -20 dBFS,
+10 dB over the format's level. Which side of the high-pass each generator sits on is
+point 2 below.
+
+**The first bench test needs no voice at all.** In Ferrite's "data" set-up (high-pass,
+microphone AGC and ALC off, pre-emphasis and low-pass on; measured flat within 1 dB
+from 250 Hz to 2.5 kHz, `crates/ferrite-core/src/txfilters.rs`) DAC1 can play the
+format's exact signal at 48 kHz, as an APRS burst is sent. A key-up with only the frame
+on it shows whether a node reads it, at what level and with how many bits put right,
+before any of the stepped-tone work.
+
 ## How the radio makes its transmit audio
 
 - **The microphone goes straight into the radio chip.** The RT-950 Pro has two Beken
@@ -227,9 +249,12 @@ In this order; each one can end the idea.
 3. **The same for the sub-tone generator at 280 Hz**, as the second choice: does it
    make a clean 280 Hz, and at what deviation per step?
 4. **How steep is the microphone's high-pass?** What is left of a voice in 260 to
-   300 Hz? The format wants the voice out of the way there. In TailChaser's model a
-   voice without any high-pass cost frames once the data was weak
-   (SUBAUDIO-INPUT-IMPLEMENTATION.md).
+   300 Hz? The format wants the voice out of the way there. With recorded speech, a
+   2nd-order 300 Hz high-pass lost one frame in five to two in five at -30 dBFS, a
+   4th-order one one in seven to one in four, none at all half or more
+   (SUBAUDIO-INPUT-IMPLEMENTATION.md, "A recorded voice"). A recording of the radio's
+   own transmit audio with a voice and no data, read with `subaudiotest band FILE 260
+   300`, answers it.
 5. **The level.** The format asks for 80 Hz RMS deviation. Microphone levels differ
    by about 13 dB from radio to radio (`crates/ferrite-core/src/vox.rs:19-23`); does
    the generator's level differ too, or is it fixed by the chip?

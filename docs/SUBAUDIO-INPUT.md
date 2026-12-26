@@ -181,11 +181,15 @@ transmitter of `src/subaudio.c` to these four, and two receivers take them back.
 
 Everything a transmitter of SUBAUDIO.md has to do, and it is the same two things:
 
-1. **Keep its own voice out of 260 to 300 Hz.** A high-pass on the microphone audio, 40 dB
-   down at 300 Hz and below, before the limiter. Without it a voice puts as much into the
-   band as the data has. Measured here: with the voice left in and the data 14 dB under a
-   talker, 13 of 101 frames were lost; with the data 24 dB under the talker, all of them.
-   With the high-pass, none, down to a level of -60 dBFS.
+1. **Keep its own voice out of 260 to 300 Hz.** A high-pass on the microphone audio,
+   40 dB down at 300 Hz and below, before the limiter. Without it a voice puts as much into
+   the band as the data has. Measured with recorded speech at a normal level and the
+   data at -30 dBFS: with that high-pass no frame was lost (and none down to -40 dBFS);
+   with a gentle 300 Hz high-pass of the 2nd or 4th order, as radio chips have, one in
+   seven to two in five (one in twenty or fewer with the data at -25 dBFS); with none,
+   half or more. A radio with a gentle high-pass only keeps it on for the voice; it must
+   not switch it off. The numbers are in SUBAUDIO-INPUT-IMPLEMENTATION.md, "A recorded
+   voice".
 2. **Add the data after the limiter**, and after the pre-emphasis, where a CTCSS tone is
    added. The limiter must leave room for its peak, 8 dB over its RMS.
 

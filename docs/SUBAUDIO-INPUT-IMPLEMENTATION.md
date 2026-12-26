@@ -318,13 +318,44 @@ than that. Frames taken, of 101:
 - **Hum and tones at the edge.** 250, 259, 300 and 301 Hz, level with the data and 10
   and 20 dB over it: 11 of 11 frames every time, no bit put right.
 - **A transmitter that leaves its voice in the band**, against what the format asks, no
-  noise, the talker at -16 dBFS: 101 with the data at -20 dBFS, 88 at -30, none at -40.
+  noise, the made-up talker at -16 dBFS: 101 with the data at -20 dBFS, 88 at -30, none
+  at -40. A recorded voice does much worse: see below.
 - **Nothing where there is nothing.** 20 minutes of a talker with a 254.1 Hz tone and no
   frame: no frame. 20 minutes of noise at -20 dBFS: no frame.
 
 The talker is a made-up one (a pulse train with a pitch that wanders around 125 Hz, two
 formants, syllables). Its second harmonic sweeps through 250 to 300 Hz all the time,
 which is what the band has to fear from a voice. It is no recording of a person.
+
+### A recorded voice, and how steep the radio's high-pass must be
+
+The made-up talker is kinder to the data than speech is. The same test was run again
+with recorded speech: A is 156 s of the nodes' hourly announcements (a voice made by a
+speech service, not a person at a microphone), B is 19 s of another recording. Each was
+set to -16 dBFS over the parts where it talks, the level of a normal talker, and passed
+the high-pass of a transmitter before the frame was added after it. No noise, the
+8-word frame (callsign, power, type, firmware); 110 frames a case, A / B:
+
+| the voice's high-pass | data -20 dBFS | -25 | -30 | -35 | -40 |
+|---|---|---|---|---|---|
+| as the format asks: 40 dB down at 300 Hz (TailChaser's own) | 110 / 110 | 110 / 110 | 110 / 110 | 110 / 110 | 110 / 110 |
+| 300 Hz, 4th order | 110 / 110 | 109 / 108 | 84 / 94 | 21 / 44 | 1 / 23 |
+| 300 Hz, 2nd order | 110 / 110 | 104 / 107 | 68 / 88 | 10 / 42 | 0 / 18 |
+| none | 105 / 107 | 84 / 99 | 23 / 56 | 1 / 26 | 0 / 12 |
+
+- **With the talker at -12 dBFS and no high-pass**, at -30 dBFS 2 / 30 frames were read.
+- **Not one frame was wrong.** A frame the voice spoils is missed, not misread. Without
+  the high-pass nearly every frame that was read had bits put right: it is close to the
+  edge.
+- **So:** a radio that keeps the voice out of the band as the format asks has 10 dB to
+  spare at -30 dBFS. A radio with only a gentle 300 Hz high-pass, as radio chips have,
+  loses one frame in seven to two in five at -30 dBFS, and one in twenty or fewer at
+  -25. A radio with no high-pass at all needs the data at -20 dBFS, 10 dB over the
+  format's level, and then a receiver without a 300 Hz high-pass of its own hears it as
+  a hum.
+- Not in this: noise, pre-emphasis, a microphone AGC, a real person at a real
+  microphone. Made with `subaudiotest make ... voice=FILE rawvoice=1` on speech that was
+  filtered beforehand, read with `subaudiotest listen`.
 
 In the end-to-end tests the frame came in at -30 dBFS with noise at -50 and -40 dBFS
 over the band, and at -36 dBFS after the speaker high-pass with noise 12 dB under it:
