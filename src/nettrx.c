@@ -474,6 +474,17 @@ void nettrx_station(nettrx_t *t, const char *line)
         send_squelch(t, true, t->sql_siglev);
 }
 
+void nettrx_over_report(nettrx_t *t, const char *line)
+{
+    bool v28 = t->cfg.proto_major > 2 || (t->cfg.proto_major == 2 && t->minor >= 8);
+    if (!line || !v28 || t->state != ST_READY || t->mute == MUTE_ALL || t->sql_sent_open)
+        return;
+    memset(t->info, 0, sizeof t->info);
+    snprintf(t->info, sizeof t->info, "%s", line);
+    send_squelch(t, false, t->sql_siglev);
+    memset(t->info, 0, sizeof t->info);         /* said once: not with the next opening */
+}
+
 void nettrx_siglev(nettrx_t *t, float siglev)
 {
     t->sql_siglev = siglev;

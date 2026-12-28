@@ -50,6 +50,10 @@ typedef struct {
     int      left;
 } adpcm_t;
 
+#define SDR_DEV_BINS  100       /* peak deviation up to 10 kHz ...  */
+#define SDR_DEV_STEP  100       /* ... in steps of 100 Hz             */
+#define SDR_WF_MAX    512       /* waterfall frames kept for one over */
+
 struct sdr {
     sdr_config_t cfg;
     int          out_rate;
@@ -101,6 +105,15 @@ struct sdr {
     uint64_t search_at;     /* the next step of the search for a device, or 0 */
     bool     tuned;
     double   tuned_center;
+
+    int      fft_size;
+    bool     fft_adpcm;
+
+    /* [advice]: the signal since sdr_meas_begin(), under mu */
+    uint32_t dev_bins[SDR_DEV_BINS];    /* the discriminator, SDR_DEV_STEP Hz a bin */
+    uint64_t dev_n;
+    float    wf_width[SDR_WF_MAX];      /* its width on each waterfall frame */
+    int      wf_n;
 
     /* KiwiSDR, Web-888, UberSDR: see sdr_kiwi.inc / sdr_uber.inc */
     int      kiwi_stage, kiwi_rate;
@@ -661,6 +674,107 @@ static void owrx_adpcm(sdr_t *s, const uint8_t *p, size_t n)
 }
 
 /* ------------------------------------------------------------------ */
+/* [advice]: how wide the signal is                                    */
+
+static int cmp_f(const void *a, const void *b)
+{
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* One waterfall frame of OpenWebRX (its FFT, dB per bin). The signal in our
+ * channel: its strongest bin within 6 kHz of the channel, then out to both
+ * sides for as long as the bins stay within 20 dB of it (and 6 dB above the
+ * noise floor, the median of the frame). Nothing is kept when there is no
+ * signal 15 dB above the floor. */
+static void owrx_waterfall(sdr_t *s, const uint8_t *p, size_t n)
+{
+    if (!s->tuned || s->fft_size < 64 || s->span <= 0)
+        return;
+    static float db[16384], sorted[16384];
+    int m = 0;
+    if (s->fft_adpcm) {
+        /* IMA ADPCM, no SYNC, the decoder fresh for every frame; the first
+         * 10 values are padding, then hundredths of a dB */
+        adpcm_t a;
+        memset(&a, 0, sizeof a);
+        int k = 0;
+        for (size_t i = 0; i < n && m < 16384; i++) {
+            int16_t v0 = adpcm_nibble(&a, p[i] & 15), v1 = adpcm_nibble(&a, p[i] >> 4);
+            if (k++ >= 10 && m < 16384) db[m++] = v0 / 100.0f;
+            if (k++ >= 10 && m < 16384) db[m++] = v1 / 100.0f;
+        }
+    } else {
+        for (size_t i = 0; i + 4 <= n && m < 16384; i += 4) {
+            float f;
+            memcpy(&f, p + i, 4);
+            db[m++] = f;
+        }
+    }
+    if (m > s->fft_size) m = s->fft_size;
+    if (m < 64)
+        return;
+    double bin = s->span / s->fft_size;
+    int k0 = (int)lround((s->cfg.freq_hz - (s->center - s->span / 2.0)) / bin);
+    int near = (int)ceil(6000.0 / bin), far = (int)ceil(15000.0 / bin);
+    if (k0 - far < 0 || k0 + far >= m)
+        return;
+    memcpy(sorted, db, sizeof(float) * (size_t)m);
+    qsort(sorted, (size_t)m, sizeof sorted[0], cmp_f);
+    float floor_db = sorted[m / 2];
+    int pk = k0;
+    for (int k = k0 - near; k <= k0 + near; k++)
+        if (db[k] > db[pk]) pk = k;
+    if (db[pk] < floor_db + 15.0f)
+        return;
+    float thr = db[pk] - 20.0f;
+    if (thr < floor_db + 6.0f) thr = floor_db + 6.0f;
+    int lo = pk, hi = pk;
+    while (lo - 1 >= k0 - far && db[lo - 1] >= thr) lo--;
+    while (hi + 1 <= k0 + far && db[hi + 1] >= thr) hi++;
+    pthread_mutex_lock(&s->mu);
+    if (s->wf_n < SDR_WF_MAX)
+        s->wf_width[s->wf_n++] = (float)((hi - lo + 1) * bin);
+    pthread_mutex_unlock(&s->mu);
+}
+
+void sdr_meas_begin(sdr_t *s)
+{
+    if (!s) return;
+    pthread_mutex_lock(&s->mu);
+    memset(s->dev_bins, 0, sizeof s->dev_bins);
+    s->dev_n = 0;
+    s->wf_n = 0;
+    pthread_mutex_unlock(&s->mu);
+}
+
+void sdr_meas_take(sdr_t *s, float *dev_hz, float *width_hz)
+{
+    *dev_hz = *width_hz = -1.0f;
+    if (!s) return;
+    pthread_mutex_lock(&s->mu);
+    /* the deviation: what 99 % of the samples stay under (at least 0.1 s) */
+    if (s->dev_n >= 4800) {
+        uint64_t want = s->dev_n - s->dev_n / 100, sum = 0;
+        for (int b = 0; b < SDR_DEV_BINS; b++) {
+            sum += s->dev_bins[b];
+            if (sum >= want) {
+                *dev_hz = (float)((b + 1) * SDR_DEV_STEP);
+                break;
+            }
+        }
+    }
+    /* the width: what 90 % of the frames stay under (at least 3 frames) */
+    if (s->wf_n >= 3) {
+        float w[SDR_WF_MAX];
+        memcpy(w, s->wf_width, sizeof(float) * (size_t)s->wf_n);
+        qsort(w, (size_t)s->wf_n, sizeof w[0], cmp_f);
+        *width_hz = w[(s->wf_n * 9) / 10 < s->wf_n ? (s->wf_n * 9) / 10 : s->wf_n - 1];
+    }
+    pthread_mutex_unlock(&s->mu);
+}
+
+/* ------------------------------------------------------------------ */
 /* OpenWebRX                                                           */
 
 static const char *owrx_profile_name(const sdr_t *s)
@@ -753,6 +867,10 @@ static int owrx_open(sdr_t *s)
 static int owrx_message(sdr_t *s, int op, uint8_t *p, size_t n)
 {
     if (op == 2) {
+        if (n > 1 && p[0] == 1) {
+            owrx_waterfall(s, p + 1, n - 1);
+            return 0;
+        }
         if (n > 1 && p[0] == 2 && s->tuned) {
             if (s->owrx_adpcm) {
                 owrx_adpcm(s, p + 1, n - 1);
@@ -790,6 +908,8 @@ static int owrx_message(sdr_t *s, int op, uint8_t *p, size_t n)
         if (jstr(t, "sdr_id", str, sizeof str))     snprintf(s->sdr_id, sizeof s->sdr_id, "%s", str);
         if (jstr(t, "profile_id", str, sizeof str)) snprintf(s->profile_id, sizeof s->profile_id, "%s", str);
         if (jstr(t, "audio_compression", str, sizeof str)) s->owrx_adpcm = !strcmp(str, "adpcm");
+        if (jnum(t, "fft_size", &v))     s->fft_size = (int)v;
+        if (jstr(t, "fft_compression", str, sizeof str)) s->fft_adpcm = !strcmp(str, "adpcm");
         if (s->center > 0 && s->span > 0 && (moved || !s->tuned)) {
             if (owrx_covers(s))
                 return owrx_tune(s);

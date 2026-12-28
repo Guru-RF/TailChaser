@@ -68,6 +68,10 @@ void nettrx_dtmf(nettrx_t *t, char digit, int duration_ms);
  * nothing of it. While the squelch is reported open the message is sent
  * again when the line changes. */
 void nettrx_station(nettrx_t *t, const char *line);
+/* [advice]: the figures of the over that just ended (advice_line()), in a
+ * squelch message of their own after the one that closed it. Not sent on a
+ * 2.7 link. */
+void nettrx_over_report(nettrx_t *t, const char *line);
 
 void nettrx_get_status(const nettrx_t *t, nettrx_status_t *out);
 

@@ -79,15 +79,17 @@ def generator(tool, tmp, check):
     port = srv.server_address[1]
     out = f"{tmp}/spool"
 
-    def conf(extra, text='"This is %CALL. It is %TIME on %DATE."'):
+    def conf(extra, text='"This is %CALL. It is %TIME on %DATE."', advice="enabled = false", where=None, on="true"):
         path = f"{tmp}/gen.conf"
         with open(path, "w") as f:
             f.write(f"""[ident]
 callsign = {CALL}
 interval_min = 60
+[advice]
+{advice}
 [announce]
-enabled = true
-dir = {out}
+enabled = {on}
+dir = {where or out}
 text = {text}       # a comment
 date_format = %Y-%m-%d
 {extra}
@@ -154,6 +156,31 @@ date_format = %Y-%m-%d
     check(r.returncode == 0 and a[0] == "/v1/text-to-speech/abc123?output_format=pcm_16000"
           and hdr.get("xi-api-key") == "el-token" and a[2].get("text", "").startswith("This is O N 0 T S T. It is 10:15"),
           f"the other service: its address, its header, its text  [{a[0]}]")
+
+    # the advice to a station on the input: three clips, made once
+    Service.asked.clear()
+    adv = f"{tmp}/adv"
+    r = run(conf(openai, advice='clip_text = "Too loud, %CALL."', where=adv), "--advice")
+    made = sorted(f for f in os.listdir(adv) if f.endswith(".wav")) if os.path.isdir(adv) else []
+    texts = sorted(a[2].get("input", "") for a in Service.asked)
+    check(r.returncode == 0 and made == ["advice-clip.wav", "advice-low.wav", "advice-wide.wav"],
+          f"--advice: advice-clip.wav, advice-low.wav, advice-wide.wav and no announcements  [{made}]")
+    check(texts == ["Too loud, %CALL.", "Your audio is very low. Please speak up, or turn your microphone gain up.",
+                    "Your signal is too wide. Please set your radio to narrow."],
+          "...from [advice] clip_text, and the texts it has of its own for the other two")
+    before = len(Service.asked)
+    r = run(conf(openai, advice="", where=adv), "--advice")
+    check(r.returncode == 0 and len(Service.asked) == before + 1,
+          "a second run asks only for the text that changed (clip_text back to its own)")
+    Service.asked.clear()
+    r = run(conf(openai, advice="", where=f"{tmp}/adv1", on="false"))
+    made = sorted(os.listdir(f"{tmp}/adv1")) if os.path.isdir(f"{tmp}/adv1") else []
+    check(r.returncode == 0 and len(Service.asked) == 3 and "advice-wide.wav" in made and
+          not any(f[0].isdigit() for f in made),
+          "[announce] enabled = false: the advice clips are made all the same, no announcements")
+    r = run(conf("", advice="", where=f"{tmp}/adv2", on="false"))
+    check(r.returncode == 0 and "Morse" in r.stdout and not os.path.exists(f"{tmp}/adv2/advice-clip.wav"),
+          "no voice service: nothing made, the node says it in Morse")
     srv.shutdown()
 
 

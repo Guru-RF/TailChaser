@@ -7,9 +7,12 @@
 tailchaser-receiver with [sdr] type = rtlsdr / hydrasdr. Stand-ins for
 rtl_sdr and hydrasdr_rx (on the PATH) note how they were called and give the
 samples of iqgen: 6 s of an empty channel, 3 s of a carrier with a tone.
+The peak deviation it measures for [advice]: 1.5 kHz on one, 5 kHz (and the
+CTCSS tone's 400 Hz) on the other.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,7 +90,7 @@ def main():
     iqgen = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "./iqgen")
     tmp = tempfile.mkdtemp(prefix="tailchaser-usbsdr-")
     os.mkdir(f"{tmp}/bin")
-    for tool, args in (("rtl_sdr", "u8 240000 60000"), ("hydrasdr_rx", "s16 2500000 625000 131.8")):
+    for tool, args in (("rtl_sdr", "u8 240000 60000"), ("hydrasdr_rx", "s16 2500000 625000 131.8 5000")):
         with open(f"{tmp}/bin/{tool}", "w") as f:
             f.write(f"#!/bin/sh\necho \"$@\" > {tmp}/{tool}.args\nexec {iqgen} {args}\n")
         os.chmod(f"{tmp}/bin/{tool}", 0o755)
@@ -107,6 +110,10 @@ def main():
           f"hydrasdr: hydrasdr_rx gives 16-bit samples at 2.5 MS/s, 625 kHz beside the channel  [{args}]")
     seen = out["hydrasdr"][0]
     check(any(s["ctcss"]["open"] for _, s in seen), "hydrasdr: the tone squelch works on what the discriminator gives")
+    for kind, want in (("rtlsdr", 1500), ("hydrasdr", 5400)):
+        devs = [int(m) for m in re.findall(r"advice: the over's figures, for the repeater — .* dev=(-?\d+)", out[kind][1])]
+        check(devs and all(abs(d - want) <= 0.08 * want for d in devs),
+              f"{kind}: the peak deviation it measures for [advice]: {devs} Hz, {want} sent")
 
     # a tool that is not there, or a radio that is not plugged in: said, and tried again
     os.remove(f"{tmp}/bin/rtl_sdr")

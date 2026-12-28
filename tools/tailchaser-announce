@@ -19,6 +19,12 @@ In the text:   %CALL  the callsign, spelled out — letter by letter, or with
 Every different text is sent to the service once and kept; a text without
 %TIME is one request for the whole day.
 
+It also makes the node's advice to a station on its input ([advice], on by
+default): advice-clip.wav, advice-low.wav and advice-wide.wav in the same
+directory, from [advice] clip_text, low_text and wide_text. Those are made
+whenever the voice service has a token, also with [announce] enabled = false;
+--advice makes only those (once by hand is enough: they do not get old).
+
 Only the Python standard library is used.
 """
 import argparse
@@ -271,18 +277,82 @@ def slots(conf, start, all_day):
     return out
 
 
+ADVICE_TEXTS = {
+    "clip": "Your audio is clipping. Please turn your microphone gain down.",
+    "low": "Your audio is very low. Please speak up, or turn your microphone gain up.",
+    "wide": "Your signal is too wide. Please set your radio to narrow.",
+}
+
+
+def kept_speech(conf, cache, text):
+    """The text as samples: from the cache, or asked once. (samples, asked?)"""
+    voice_id = "|".join(one(conf, "announce", k) for k in ("provider", "url", "model", "voice", "style", "speed"))
+    key = hashlib.sha1((voice_id + "\n" + text).encode()).hexdigest()
+    kept = os.path.join(cache, key + ".wav")
+    if os.path.exists(kept):
+        try:
+            with wave.open(kept, "rb") as w:
+                n = w.getnframes()
+                pcm = list(struct.unpack(f"<{n}h", w.readframes(n)))
+            os.utime(kept)
+            return pcm, False
+        except (OSError, wave.Error, EOFError, struct.error):
+            os.remove(kept)
+    pcm = speak(conf, text)
+    if len(pcm) < RATE // 4:
+        raise RuntimeError("the service answered with next to no audio")
+    write_wav(kept, pcm)
+    return pcm, True
+
+
+def make_advice(conf, out_dir, dry_run):
+    """advice-<kind>.wav for [advice]. Returns (requests, failures)."""
+    if one(conf, "advice", "enabled", "true").lower() not in ("1", "true", "yes", "on"):
+        return 0, 0
+    token = one(conf, "announce", "token") or os.environ.get("TAILCHASER_TTS_TOKEN", "")
+    if not token and not dry_run:
+        print("advice: no voice service ([announce] token) — the node says it in Morse")
+        return 0, 0
+    cache = os.path.join(out_dir, "cache")
+    os.makedirs(cache, exist_ok=True)
+    asked = failed = 0
+    for kind, default in ADVICE_TEXTS.items():
+        text = one(conf, "advice", f"{kind}_text") or default
+        if dry_run:
+            print(f"advice-{kind}  {text}")
+            continue
+        try:
+            pcm, new = kept_speech(conf, cache, text)
+            asked += new
+            write_wav(os.path.join(out_dir, f"advice-{kind}.wav"), pcm)
+        except (RuntimeError, ValueError, OSError, struct.error, wave.Error, EOFError) as e:
+            failed += 1
+            print(f"error: advice-{kind}: {e}", file=sys.stderr)
+    if not dry_run:
+        print(f"advice: {3 - failed} voice clip(s), {asked} request(s) to the voice service — in {out_dir}")
+    return asked, failed
+
+
 def main():
     ap = argparse.ArgumentParser(description="Make the spoken announcements of a TailChaser node.")
     ap.add_argument("-c", "--config", required=True)
     ap.add_argument("--all-day", action="store_true", help="also the times of today that have passed")
     ap.add_argument("--say", metavar="HH:MM", help="only this one, and print where it is")
     ap.add_argument("--dry-run", action="store_true", help="print the texts, ask the service nothing")
+    ap.add_argument("--advice", action="store_true", help="only the voice clips of [advice]")
     args = ap.parse_args()
 
     conf = read_conf(args.config)
+    out_dir = one(conf, "announce", "dir", "/var/lib/tailchaser/announce")
+    adv_asked = adv_failed = 0
+    if not args.say:
+        os.makedirs(out_dir, exist_ok=True)
+        adv_asked, adv_failed = make_advice(conf, out_dir, args.dry_run)
+    if args.advice:
+        return 1 if adv_failed else 0
     if one(conf, "announce", "enabled", "false").lower() not in ("1", "true", "yes", "on") and not args.say:
-        print("[announce] enabled is not true — nothing to do")
-        return 0
+        print("[announce] enabled is not true — no announcements")
+        return 1 if adv_failed else 0
     loc = one(conf, "announce", "locale")
     if loc:
         try:
@@ -293,7 +363,6 @@ def main():
     if not templates:
         print("error: [announce] has no text (text = ... or text_file = ...)", file=sys.stderr)
         return 1
-    out_dir = one(conf, "announce", "dir", "/var/lib/tailchaser/announce")
     cache = os.path.join(out_dir, "cache")
     os.makedirs(cache, exist_ok=True)
 
@@ -365,7 +434,7 @@ def main():
                     pass
         print(f"{len(todo)} announcement(s) for {now:%Y-%m-%d}, {asked} request(s) to the voice service, "
               f"{failed} failed — in {out_dir}")
-    return 1 if failed else 0
+    return 1 if failed or adv_failed else 0
 
 
 if __name__ == "__main__":

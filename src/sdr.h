@@ -43,4 +43,11 @@ int    sdr_take(sdr_t *s, int16_t *out, int n);
 
 void   sdr_get_status(sdr_t *s, sdr_status_t *out);
 
+/* [advice]: what the SDR saw of the signal since sdr_meas_begin() — the
+ * peak deviation in Hz (a receiver on the USB port: from its own
+ * discriminator) and the width in Hz on the waterfall (OpenWebRX); -1 for
+ * what this kind of receiver cannot measure, or did not see enough of. */
+void   sdr_meas_begin(sdr_t *s);
+void   sdr_meas_take(sdr_t *s, float *dev_hz, float *width_hz);
+
 #endif /* TAILCHASER_SDR_H */

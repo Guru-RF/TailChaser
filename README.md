@@ -587,6 +587,59 @@ To hear an announcement without waiting for the quarter:
 `sudo systemctl kill -s USR2 tailchaser-<role>` plays the next one now (in a
 quiet moment, like the real one).
 
+### Advice to a station on the input
+
+A station that calls on a quiet repeater and sounds wrong is told so, once,
+right after its over (after the roger beep): `[advice]`, on by default.
+
+| what | how the node knows |
+|---|---|
+| its audio clips | the over reached full scale at the sound card while its speech was loud, and the input is not too hot for everybody (no two of the ten overs before it clipped as well — then `[audio] capture_auto` is the answer) |
+| its audio is too low | its speech is `low_db` (10 dB) or more under the usual level at this receiver: the median of its last 20 overs, once 8 are known. Or its voice is so weak that the gate kept the call off: an opening longer than `blocked_s` (5 s), not a tone and not silence, `low_db` under that usual level. Hiss from a weak signal is louder than that, a dead carrier is near silence: those are not told |
+| its signal is too wide | only with an SDR that hears the input. One on the USB port measures the peak deviation from its own discriminator (more than `wide_hz`, 3500 Hz; on a 25 kHz node set 6000). A web SDR (OpenWebRX) gives no deviation, its audio has passed its AGC, but its waterfall shows how wide the signal is: wider than our own transmitter there by `wide_margin_hz` (3000 Hz) — a simplex node's SDR hears it, and learns from its transmissions with a voice on them (not the Morse) what narrow looks like — or, with nothing to compare, wider than `wide_width_hz` (16 kHz) |
+
+The usual levels are kept in `/var/lib/tailchaser/advice-<role>.state`, so
+a restart does not start them again from nothing.
+
+Only an over that came after `quiet_s` (60 s) of silence is judged — somebody
+calling, not a QSO that is going on — and the node says something at most once
+in `every_min` (10) minutes. It waits for a quiet moment and gives up after
+30 s.
+
+It is said with a voice clip when there is one: `tailchaser-announce` makes
+`advice-clip.wav`, `advice-low.wav` and `advice-wide.wav` in `[announce] dir`
+from `[advice] clip_text`, `low_text` and `wide_text` (English texts of its own
+when those are not set), with the voice service of `[announce]` — also when
+`[announce] enabled` is false. Once is enough; they do not get old:
+
+```sh
+sudo -u tailchaser tailchaser-announce -c /etc/tailchaser/duplex.conf --advice
+```
+
+Without a clip the word goes in Morse, at the `[ident]` speed and pitch:
+`CLIP`, `LOW` or `WIDE`. When the station's radio sent its callsign in a data
+frame (docs/SUBAUDIO-INPUT.md, `[subaudio] input = true`), the callsign comes
+first, in Morse: `ON4ABC LOW`.
+
+On a split repeater the receive site measures and the transmit site judges
+and speaks: the receiver sends its figures for each over in the line of text of
+the squelch message (RemoteTrx 2.8), as `tailchaser:over voice=1 speech=-31.5
+clip=0 dev=-1 width=-1` (for a call its gate kept off, also `blocked=1`, how
+long, how much voice, the level and whether it was a tone). A web SDR's figures come as late as it is behind
+(`lag_ms`), and the node waits for them. The log says what was measured and
+why something was said:
+
+```
+advice: the station on the receiver here — its audio is too low (speech -38 dBFS, the usual here -23 dBFS)
+advice: told the station that its audio is too low — in Morse
+```
+
+An over that was judged and found right says so too, with its figures
+(`nothing to say (speech -24 dBFS, the usual here -23 dBFS)`).
+
+`status.json` has `advice`: how often, the last time, what and to whom.
+`[advice] enabled = false` turns it off.
+
 ### What the reflector shows of the station
 
 With the login the node sends its node information, as SvxLink does from
@@ -1050,7 +1103,9 @@ sets it as a starting TailChaser would.
 recording as the transmitter, against stand-ins for the reflector, the SA818
 and the repeater: the gate and DTMF decoder on generated audio, the normaliser
 across a 34 dB range of input levels, the spoken announcements (made against
-a stand-in for the voice service, played in a quiet moment and under a station), the tone squelch (the right tone, the
+a stand-in for the voice service, played in a quiet moment and under a station), the advice to a
+station on the input (clipping, too low with its callsign from its data frame, once in ten minutes,
+on a split repeater; the deviation an SDR on USB measures and the width on a web SDR's waterfall), the tone squelch (the right tone, the
 neighbouring ones, none, noise — and a receiver with nothing but audio), the reflector protocol (certificates,
 encrypted audio, protocol 2 fallback, renewal), the RemoteTrx link, a split
 repeater (receiver + transmitter) and the duplex repeater end to end, and the
@@ -1079,6 +1134,7 @@ src/audio.c mixer.c sa818.c serial_worker.c gpio*.c      the hardware
 src/sdr.c sdr_kiwi.inc sdr_uber.inc   the web SDR client: OpenWebRX, KiwiSDR / Web-888, UberSDR
 src/status.c       status page, the HTTP server
 src/monitor.c      listening in: the audio over a websocket
+src/advice.c       advice to a station on the input: what is measured, and the verdict
 src/subaudio.c     the data frame under the transmit audio (docs/SUBAUDIO.md), and the
                    receiver for a station's own frame (docs/SUBAUDIO-INPUT.md)
 src/sdr_local.inc  an SDR on the USB port: RTL-SDR, HydraSDR RFOne (the FM receiver)
@@ -1094,7 +1150,8 @@ systemd/           one unit per program
 tools/             offline test tools, migration scripts, sdrmon.py (web SDR
                    comparison), devcal.py (deviation in Hz from a web SDR),
                    sdrlag.py (how far behind a web SDR is),
-                   tailchaser-announce (the spoken announcements),
+                   tailchaser-announce (the spoken announcements, and the
+                   voice clips of [advice]),
                    tailchaser-helper (what the admin portal does as root),
                    subaudiotest (the data frame: a self-test, a receiver, and
                    `make`: a station's transmission as a WAV to feed to a node),

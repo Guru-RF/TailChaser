@@ -147,6 +147,11 @@ typedef struct {
     unsigned long dtmf_digits, dtmf_commands;
     unsigned long net_overs, net_blocked;   /* blocked = not transmitted: channel in use */
     unsigned long tx_count, tx_total_ms, tx_timeouts, idents;
+    /* [advice]: what the stations on the input were told */
+    bool   advice_on;
+    unsigned long advice_count;
+    time_t advice_last;
+    char   advice_kind[8], advice_call[16];
 
     status_opening_t history[STATUS_HISTORY];
     int    hist_head, hist_len;     /* ring: newest at head-1 */

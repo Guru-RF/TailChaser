@@ -7,6 +7,9 @@
 Each stand-in speaks its protocol and sends the same thing: FM hiss, then
 3 s of a quieted carrier with a tone on it, then hiss again. The receiver has
 to find the channel, open its squelch for the carrier and only for it.
+
+OpenWebRX also sends its waterfall (ADPCM, as it does): during the carrier a
+signal 9 bins wide in the channel, which the receiver measures for [advice].
 """
 import base64
 import hashlib
@@ -99,7 +102,7 @@ class Server:
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
         self.port = self.sock.getsockname()[1]
-        self.handler, self.said, self.heads = handler, [], []
+        self.handler, self.said, self.heads, self.widths = handler, [], [], []
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -142,6 +145,83 @@ def pump(srv, ws, rate, frame, on_text=None):
                 break
 
 
+ADPCM_STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73,
+              80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
+              544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499,
+              2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+              12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
+ADPCM_ADJ = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
+
+
+def adpcm(samples):
+    """IMA ADPCM as csdr compresses the FFT: no SYNC, low nibble first."""
+    idx = prev = 0
+    codes = []
+    for x in samples:
+        step, diff = ADPCM_STEP[idx], x - prev
+        code = 8 if diff < 0 else 0
+        diff = abs(diff)
+        if diff >= step: code |= 4; diff -= step
+        if diff >= step >> 1: code |= 2; diff -= step >> 1
+        if diff >= step >> 2: code |= 1
+        d = step >> 3
+        if code & 1: d += step >> 2
+        if code & 2: d += step >> 1
+        if code & 4: d += step
+        prev = max(-32768, min(32767, prev - d if code & 8 else prev + d))
+        idx = max(0, min(88, idx + ADPCM_ADJ[code]))
+        codes.append(code)
+    if len(codes) % 2:
+        codes.append(0)
+    return bytes(codes[i] | (codes[i + 1] << 4) for i in range(0, len(codes), 2))
+
+
+def unadpcm(data):
+    idx = prev = 0
+    out = []
+    for b in data:
+        for code in (b & 15, b >> 4):
+            step = ADPCM_STEP[idx]
+            d = step >> 3
+            if code & 1: d += step >> 2
+            if code & 2: d += step >> 1
+            if code & 4: d += step
+            prev = max(-32768, min(32767, prev - d if code & 8 else prev + d))
+            idx = max(0, min(88, idx + ADPCM_ADJ[code]))
+            out.append(prev)
+    return out
+
+
+FFT_SIZE, FFT_SPAN, FFT_CENTRE = 2048, 2400000, 432000000
+K0 = round((FREQ - (FFT_CENTRE - FFT_SPAN / 2)) / (FFT_SPAN / FFT_SIZE))
+
+
+def width_of(frame):
+    """What the receiver should make of a frame: as it decodes and measures it."""
+    db = [v / 100 for v in unadpcm(frame[1:])[10:10 + FFT_SIZE]]
+    floor = sorted(db)[len(db) // 2]
+    near = math.ceil(6000 / (FFT_SPAN / FFT_SIZE))
+    far = math.ceil(15000 / (FFT_SPAN / FFT_SIZE))
+    pk = max(range(K0 - near, K0 + near + 1), key=lambda k: (db[k], -abs(k - K0)))
+    thr = max(db[pk] - 20, floor + 6)
+    lo = hi = pk
+    while lo - 1 >= K0 - far and db[lo - 1] >= thr: lo -= 1
+    while hi + 1 <= K0 + far and db[hi + 1] >= thr: hi += 1
+    return (hi - lo + 1) * FFT_SPAN / FFT_SIZE
+
+
+SKIRT = [-40, -41, -43, -46, -50, -58, -70, -82]       # an FM signal: from its middle outwards
+
+
+def waterfall(carrier, rnd):
+    """One frame: the noise floor at -90 dB, and during the carrier a signal in our channel."""
+    db = [-90 + rnd.uniform(-1, 1) for _ in range(FFT_SIZE)]
+    if carrier:
+        for d, v in enumerate(SKIRT):
+            db[K0 - d] = db[K0 + d] = v
+    return b"\x01" + adpcm([0] * 10 + [int(v * 100) for v in db])
+
+
 def openwebrx(srv, c, head, rest):
     ws = Ws(c, head)
     ws.send("CLIENT DE SERVER server=openwebrx version=v1.2.2")
@@ -162,10 +242,21 @@ def openwebrx(srv, c, head, rest):
                 dev = j["params"]["sdr"]
                 cf = {"hf": (7100000, "40m"), "vhf": (145000000, "2m"), "uhf": (432000000, "70cm-high")}[dev]
                 ws.send(json.dumps({"type": "config", "value": {"center_freq": cf[0], "samp_rate": 2400000,
-                                                                "sdr_id": dev, "profile_id": cf[1]}}))
+                                                                "sdr_id": dev, "profile_id": cf[1],
+                                                                "fft_size": FFT_SIZE, "fft_compression": "adpcm"}}))
             started = j.get("type") == "dspcontrol" and j.get("action") == "start"
     ws.send(json.dumps({"type": "smeter", "value": 1e-7}))
-    pump(srv, ws, 12000, lambda b: b"\x02" + struct.pack(f"<{len(b)}h", *b))
+    rnd, n = random.Random(3), [0]
+
+    def frame(b):
+        n[0] += 1
+        if n[0] % 25 == 0:                      # the waterfall, twice a second
+            f = waterfall(6.0 <= (n[0] * 0.02) % 12.0 < 9.0, rnd)
+            if 6.0 <= (n[0] * 0.02) % 12.0 < 9.0:
+                srv.widths.append(width_of(f))
+            ws.send(f, binary=True)
+        return b"\x02" + struct.pack(f"<{len(b)}h", *b)
+    pump(srv, ws, 12000, frame)
 
 
 def kiwi(srv, c, head, rest):
@@ -306,6 +397,11 @@ def main():
                   and tune[-1]["params"]["mod"] == "nfm" and tune[-1]["params"]["squelch_level"] == -150,
                   "openwebrx: it moves to the device that has the band and tunes there (offset -800 kHz, FM, squelch open)")
             check(not any("selectprofile" in m for m in said), "openwebrx: it never changes a profile")
+            widths = [int(w) for w in __import__("re").findall(r"advice: the over's figures, for the repeater — .* width=(-?\d+)", log)]
+            want = sorted(srv.widths)
+            check(widths and want and all(min(want) - 1 <= w <= max(want) + 1 for w in widths) and max(want) > 8000,
+                  f"openwebrx: the signal's width on the waterfall, for [advice]: {widths} Hz "
+                  f"(the frames sent were {min(want or [0]):.0f}..{max(want or [0]):.0f} Hz wide, -20 dB)")
         elif kind in ("kiwisdr", "web888"):
             mod = [m for m in said if m.startswith("SET mod=")]
             check(mod and mod[0] == "SET mod=nbfm low_cut=-4000 high_cut=4000 freq=431200.000" and

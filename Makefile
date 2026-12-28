@@ -60,7 +60,7 @@ SRC := src/main.c src/role.c src/config.c src/engine.c src/audio.c src/audioproc
        src/jitter.c src/opus_codec.c \
        src/nettrx.c src/netrx.c src/sdr.c src/monitor.c \
        src/status.c src/admin.c src/system.c src/level.c src/sa818.c src/serial_worker.c src/mixer.c \
-       src/detect.c src/log.c src/util.c src/wav.c src/subaudio.c
+       src/detect.c src/log.c src/util.c src/wav.c src/subaudio.c src/advice.c
 GPIOD_MAJOR := $(firstword $(subst ., ,$(shell pkg-config --modversion libgpiod 2>/dev/null)))
 ifdef NOGPIO
 SRC += src/gpio_stub.c
@@ -142,6 +142,7 @@ check: $(BINS) dtmftest gatetest agctest ctcsstest opuspkt iqgen subaudiotest
 	sh tests/soundcard.sh
 	python3 tests/subaudio.py ./subaudiotest ./tailchaser-duplex ./tailchaser-simplex
 	python3 tests/subaudio_input.py ./subaudiotest ./tailchaser-duplex ./tailchaser-simplex ./tailchaser-receiver ./tailchaser-transmitter
+	python3 tests/advice.py ./subaudiotest ./tailchaser-duplex ./tailchaser-receiver ./tailchaser-transmitter
 	python3 tests/dtmf.py ./dtmftest ./gatetest
 	python3 tests/agc.py ./agctest
 	python3 tests/ctcss.py ./ctcsstest ./tailchaser-receiver

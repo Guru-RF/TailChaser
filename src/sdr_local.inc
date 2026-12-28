@@ -36,6 +36,12 @@ typedef struct {
     float    level_db;
     int16_t  out[4096];
     int      nout;
+    /* [advice]: the deviation, gathered here and handed over with each block */
+    float    dev_lp, dev_a, dev_hz;     /* the discriminator under 3.4 kHz; rad/sample -> Hz */
+    double   dev_hf;                    /* ...and the hiss: its second difference       */
+    float    d1, d2;
+    uint32_t dev_bins[SDR_DEV_BINS];
+    uint32_t dev_n;
 } iq_t;
 
 static bool sdr_is_local(const char *type) { return !strcasecmp(type, "rtlsdr") || !strcasecmp(type, "hydrasdr"); }
@@ -67,6 +73,30 @@ static void iq_setup(iq_t *q, int fmt, int rate, double offset_hz, int half_hz)
     q->k = (float)(q->ch_rate / (2.0 * M_PI * 2500.0) * 0.63 * 32767.0);
     q->de_a = (float)(1.0 - exp(-2.0 * M_PI * 300.0 / q->ch_rate));
     q->level_db = -120.0f;
+    q->dev_a = (float)(1.0 - exp(-2.0 * M_PI * 3400.0 / q->ch_rate));
+    q->dev_hz = (float)(q->ch_rate / (2.0 * M_PI));
+}
+
+/* The audio made so far goes out, and the deviation counted with it. */
+static void iq_flush(sdr_t *s, iq_t *q)
+{
+    emit(s, q->out, q->nout, q->ch_rate);
+    q->nout = 0;
+    /* Only what a carrier carried: without one (before it, the squelch tail)
+     * the discriminator gives hiss over the whole channel. Its second
+     * difference leaves the speech out and the hiss in: a block of a readable
+     * signal stays far under 1500 Hz there, one of hiss goes over 2000. */
+    double hiss = q->dev_n ? sqrt(q->dev_hf / q->dev_n) * q->dev_hz : 1e9;
+    q->dev_hf = 0.0;
+    if (q->dev_n > 0 && hiss < 1500.0) {
+        pthread_mutex_lock(&s->mu);
+        for (int b = 0; b < SDR_DEV_BINS; b++)
+            s->dev_bins[b] += q->dev_bins[b];
+        s->dev_n += q->dev_n;
+        pthread_mutex_unlock(&s->mu);
+    }
+    memset(q->dev_bins, 0, sizeof q->dev_bins);
+    q->dev_n = 0;
 }
 
 /* One sample of the channel, at ch_rate. */
@@ -95,14 +125,20 @@ static void iq_channel(sdr_t *s, iq_t *q, float i, float qq)
     float d = atan2f(aq * q->pi - ai * q->pq, ai * q->pi + aq * q->pq);
     q->pi = ai;
     q->pq = aq;
+    q->dev_lp += q->dev_a * (d - q->dev_lp);       /* the deviation: speech, not the hiss above it */
+    float dd = d - 2.0f * q->d1 + q->d2;           /* 12 dB/octave up: speech gone, hiss left */
+    q->d2 = q->d1;
+    q->d1 = d;
+    q->dev_hf += (double)dd * dd;
+    int db_ = (int)(fabsf(q->dev_lp) * q->dev_hz / SDR_DEV_STEP);
+    q->dev_bins[db_ < SDR_DEV_BINS ? db_ : SDR_DEV_BINS - 1]++;
+    q->dev_n++;
     q->de += q->de_a * (d * q->k - q->de);          /* de-emphasis, 6 dB/octave from 300 Hz */
     q->dc += 0.0005f * (q->de - q->dc);             /* off frequency = a DC offset: out */
     float v = q->de - q->dc;
     q->out[q->nout++] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
-    if (q->nout == (int)(sizeof q->out / sizeof q->out[0])) {
-        emit(s, q->out, q->nout, q->ch_rate);
-        q->nout = 0;
-    }
+    if (q->nout == (int)(sizeof q->out / sizeof q->out[0]))
+        iq_flush(s, q);
 }
 
 static void iq_run(sdr_t *s, iq_t *q, const uint8_t *p, size_t pairs)
@@ -144,8 +180,7 @@ static void iq_run(sdr_t *s, iq_t *q, const uint8_t *p, size_t pairs)
         iq_channel(s, q, (float)vi * q->norm, (float)vq * q->norm);
     }
     if (q->nout > 0) {
-        emit(s, q->out, q->nout, q->ch_rate);
-        q->nout = 0;
+        iq_flush(s, q);
     }
 }
 

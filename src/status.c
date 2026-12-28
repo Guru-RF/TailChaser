@@ -344,6 +344,9 @@ static size_t build_json(status_t *s, char *out, size_t cap)
                   "\"count\":%lu},",
               js(d->ident_callsign, t1, sizeof t1), d->ident_interval_min,
               (long)d->ident_last, (long)d->ident_next, d->idents);
+    sb_printf(&b, "\"advice\":{\"enabled\":%s,\"count\":%lu,\"last\":%ld,\"kind\":\"%s\",\"call\":\"%s\"},",
+              B(d->advice_on), d->advice_count, (long)d->advice_last, js(d->advice_kind, t1, sizeof t1),
+              js(d->advice_call, t2, sizeof t2));
     sb_printf(&b, "\"gate\":{\"mode\":\"%s\",\"hold_s\":%d,\"cos\":%s,\"open\":%s,\"state\":\"%s\","
                   "\"hold_left_ms\":%d,\"lockout_left_ms\":%d,\"level_db\":%.1f,\"periodicity\":%.2f,\"voiced\":%s,"
                   "\"rssi\":%d,\"rssi_lo\":%d,\"rssi_hi\":%d,\"siglev\":%.1f,\"overruns\":%lu,\"underruns\":%lu},",

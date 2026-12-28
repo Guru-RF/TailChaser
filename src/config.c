@@ -65,6 +65,15 @@ void config_defaults(config_t *cfg, const role_t *role)
     snprintf(cfg->announce.dir, sizeof cfg->announce.dir, "/var/lib/tailchaser/announce");
     cfg->announce.interval_min = 15;
     cfg->announce.level_db     = -16.0f;
+    cfg->advice.enabled        = true;
+    cfg->advice.quiet_s        = 60;
+    cfg->advice.every_min      = 10;
+    cfg->advice.low_db         = 10.0f;
+    cfg->advice.blocked_s      = 5;
+    cfg->advice.wide_hz        = 3500;
+    cfg->advice.wide_width_hz  = 16000;
+    cfg->advice.wide_margin_hz = 3000;
+    cfg->advice.level_db       = -16.0f;
     cfg->subaudio.enabled      = false;
     cfg->subaudio.level_db     = -30.0f;
     cfg->subaudio.input        = false;
@@ -634,6 +643,19 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
          * [tag] section is read, and nothing is done with it. */
         (void)v;
         return 1;
+    } else if (!strcmp(sec, "advice")) {
+        advice_config_t *ad = &cfg->advice;
+        if (!strcmp(key, "enabled"))        BOOL(ad->enabled);
+        if (!strcmp(key, "quiet_s"))        INT(ad->quiet_s);
+        if (!strcmp(key, "every_min"))      INT(ad->every_min);
+        if (!strcmp(key, "low_db"))         FLT(ad->low_db);
+        if (!strcmp(key, "blocked_s"))      INT(ad->blocked_s);
+        if (!strcmp(key, "wide_hz"))        INT(ad->wide_hz);
+        if (!strcmp(key, "wide_width_hz"))  INT(ad->wide_width_hz);
+        if (!strcmp(key, "wide_margin_hz")) INT(ad->wide_margin_hz);
+        if (!strcmp(key, "level_db"))       FLT(ad->level_db);
+        if (!strcmp(key, "clip_text") || !strcmp(key, "low_text") || !strcmp(key, "wide_text"))
+            return 1;   /* for tailchaser-announce */
     } else if (!strcmp(sec, "announce")) {
         announce_config_t *an = &cfg->announce;
         if (!strcmp(key, "enabled"))      BOOL(an->enabled);
@@ -1050,6 +1072,22 @@ int config_validate(const config_t *cfg, const role_t *role)
                 FAIL("config: [announce] level_db must be -40..-3 (dBFS)");
             if (an->wait_s < 0 || an->wait_s > 600 || an->max_s < 1 || an->max_s > 120)
                 FAIL("config: [announce] wait_s must be 0..600 and max_s 1..120");
+        }
+        const advice_config_t *ad = &cfg->advice;
+        if (ad->enabled) {
+            if (ad->quiet_s < 0 || ad->quiet_s > 3600)
+                FAIL("config: [advice] quiet_s must be 0..3600");
+            if (ad->every_min < 0 || ad->every_min > 1440)
+                FAIL("config: [advice] every_min must be 0..1440");
+            if (ad->low_db < 0.0f || ad->low_db > 40.0f)
+                FAIL("config: [advice] low_db must be 0..40 (0 = never too low)");
+            if (ad->blocked_s < 0 || ad->blocked_s > 120)
+                FAIL("config: [advice] blocked_s must be 0..120 (0 = only overs that passed)");
+            if (ad->wide_hz < 0 || ad->wide_hz > 20000 || ad->wide_width_hz < 0 || ad->wide_width_hz > 50000 ||
+                ad->wide_margin_hz < 0 || ad->wide_margin_hz > 20000)
+                FAIL("config: [advice] wide_hz 0..20000, wide_width_hz 0..50000, wide_margin_hz 0..20000 (0 = not used)");
+            if (ad->level_db < -40.0f || ad->level_db > -3.0f)
+                FAIL("config: [advice] level_db must be -40..-3 (dBFS)");
         }
         if (cfg->subaudio.enabled) {
             if (cfg->subaudio.level_db < -45.0f || cfg->subaudio.level_db > -20.0f)

@@ -998,6 +998,7 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
         if (!sdr)
             goto done;
         audio_use_sdr(audio, sdr);
+        engine_set_sdr(eng, sdr);
         status_snapshot_t *d = status_lock(status);
         d->has_sdr = true;
         snprintf(d->sdr_type, sizeof d->sdr_type, "%.15s", cfg->sdr.type);

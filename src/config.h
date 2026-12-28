@@ -211,6 +211,23 @@ typedef struct {
     int   max_s;            /* never longer than this                               */
 } announce_config_t;
 
+/* [advice] — the node tells a station on its input that its audio clips, is
+ * too low or its signal is too wide (advice.h). Said with a voice clip that
+ * tools/tailchaser-announce makes from the texts in this section
+ * (<[announce] dir>/advice-clip.wav, ...), in Morse when there is none. */
+typedef struct {
+    bool  enabled;
+    int   quiet_s;          /* only an over that came after this much silence      */
+    int   every_min;        /* at most one piece of advice in this many minutes    */
+    float low_db;           /* too low: speech this far under the usual level here */
+    int   blocked_s;        /* ...or an opening the gate kept off, longer than this,
+                             * with a voice in it too weak to pass (0 = never)   */
+    int   wide_hz;          /* too wide: peak deviation measured by an SDR here    */
+    int   wide_width_hz;    /* ...or a signal this wide on a web SDR's waterfall   */
+    int   wide_margin_hz;   /* ...or this much wider than our own transmitter there */
+    float level_db;         /* the voice clip is brought to this level (dBFS RMS)  */
+} advice_config_t;
+
 /* [subaudio] — a short data frame under what is transmitted (docs/SUBAUDIO.md):
  * this node's callsign, the talkgroup, who is talking, and whether the station
  * on the input clips. Read by a receiver that knows the format. */
@@ -316,6 +333,7 @@ typedef struct {
     gpio_config_t   gpio;
     radio_config_t  radio;
     announce_config_t announce;
+    advice_config_t   advice;
     subaudio_config_t subaudio;
     location_config_t location;
     ctcss_config_t ctcss;

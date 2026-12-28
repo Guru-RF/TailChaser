@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS */
 #include "engine.h"
 #include "subaudio.h"
+#include "advice.h"
+#include "sdr.h"
 #include "monitor.h"
 #include "wav.h"
 #include <sys/stat.h>
@@ -76,6 +78,7 @@ struct engine {
         subaudio_station_t st;
         int      st_frames;
         float    st_level_db;
+        bool     adv_sdr;               /* it measures how wide a signal is ([advice]) */
     } rxl[CFG_MAX_RECEIVERS];
     int             n_rxl;
     struct monitor *monitor;            /* somebody may be listening in */
@@ -235,6 +238,27 @@ struct engine {
     unsigned long n_net_overs, n_net_blocked, n_dtmf_digits, n_dtmf_commands;
 
     bool     ptt_failed;        /* the PTT line could not be set: see ptt() */
+
+    /* ---- [advice]: telling a station on the input how it sounds (advice.h) ---- */
+    sdr_t   *sdr;                       /* this program's SDR: what it measures of an over */
+    uint64_t adv_busy_at;               /* the frequency was last in use then          */
+    uint64_t tx_off_at;                 /* the transmitter last went off then          */
+    bool     adv_said;
+    uint64_t adv_said_at;
+    advice_hist_t adv_usual[1 + CFG_MAX_RECEIVERS];   /* the speech levels, per receiver */
+    advice_hist_t adv_own;              /* our own transmitter's width on a web SDR    */
+    bool     adv_on, adv_ended, adv_eligible;   /* an over is being measured          */
+    bool     adv_loaded;                /* the histories were read back from the file  */
+    int      adv_src;                   /* ...heard by this receiver (0 = here)        */
+    uint64_t adv_until;                 /* ...and judged then: the figures are in      */
+    advice_meas_t adv_m;
+    advice_kind_t adv_due;              /* to be said in the next quiet moment         */
+    uint64_t adv_due_at, adv_due_until;
+    char     adv_call[SUBAUDIO_CALL + 1];
+    unsigned long n_advice;
+    advice_kind_t adv_last_kind;
+    time_t   adv_last;
+    char     adv_last_call[SUBAUDIO_CALL + 1];
 };
 
 /* ------------------------------------------------------------------ */
@@ -475,6 +499,7 @@ static void unkey(engine_t *e)
     ptt(e, false);
     uint64_t ms = e->t_ms - e->tx_since;
     e->tx = TX_OFF;
+    e->tx_off_at = e->t_ms;
     txshape_reset(&e->shape);           /* the next transmission starts clean */
     subaudio_clear_reset(&e->sa_clear);
     txcomp_reset(&e->comp);
@@ -569,48 +594,18 @@ static void test_begin(engine_t *e)
         key(e, "test tones");
 }
 
-/* The announcement for this slot: <dir>/HHMM.wav, made today by
- * tailchaser-announce. Brought to one speech level, whatever the voice. */
-static void announce_begin(engine_t *e)
+/* A voice recording brought to `level_db` (dBFS RMS): the announcement, the
+ * advice. n samples in, n out (a new buffer); NULL when out of memory. */
+static int16_t *speech_prepare(engine_t *e, const int16_t *pcm, int n, float level_db)
 {
-    const announce_config_t *an = &e->cfg->announce;
-    e->ann_due = false;
-    char path[300];
-    snprintf(path, sizeof path, "%s/%04d.wav", an->dir, e->ann_hhmm);
-    struct stat st;
-    time_t now = util_wall_time();
-    struct tm a, b;
-    if (stat(path, &st) != 0) {
-        log_info("announce: no %s — nothing said (tailchaser-announce makes it)", path);
-        return;
-    }
-    localtime_r(&now, &a);
-    time_t made = st.st_mtime;
-    localtime_r(&made, &b);
-    (void)a; (void)b;
-    if (getenv("TAILCHASER_FAKE_EPOCH") == NULL && now - made > 26 * 3600) {
-        log_warn("announce: %s is more than a day old — not said (did tailchaser-announce run?)", path);
-        return;
-    }
-    int n = 0, rate = 0;
-    int16_t *pcm = wav_load(path, &n, &rate);
-    if (!pcm || n < e->frame || rate != e->cfg->audio.sample_rate) {
-        log_warn("announce: %s is not a %d Hz 16-bit WAV — not said", path, e->cfg->audio.sample_rate);
-        free(pcm);
-        return;
-    }
-    if (n > an->max_s * rate) n = an->max_s * rate;
     lvl_t l;
     lvl_reset(&l);
     for (int off = 0; off + e->frame <= n; off += e->frame)
         lvl_add(&l, pcm + off, e->frame);
-    float gain = powf(10.0f, (an->level_db - lvl_db(&l)) / 20.0f);
-    int frames = (n + e->frame - 1) / e->frame;
-    int16_t *whole = calloc((size_t)frames * (size_t)e->frame, sizeof(int16_t));
-    if (!whole) {
-        free(pcm);
-        return;
-    }
+    float gain = powf(10.0f, (level_db - lvl_db(&l)) / 20.0f);
+    int16_t *whole = calloc((size_t)n, sizeof(int16_t));
+    if (!whole)
+        return NULL;
     /* A synthetic voice has peaks 20 dB above its level: holding the whole
      * file back for them leaves the speech far under what a station is
      * brought to. So the level is what is asked, and the peaks are held under
@@ -656,7 +651,52 @@ static void announce_begin(engine_t *e)
         for (int i = 0; i < n; i++)
             whole[i] = sat16((float)pcm[i] * gain);
     }
+    return whole;
+}
+
+/* The announcement for this slot: <dir>/HHMM.wav, made today by
+ * tailchaser-announce. Brought to one speech level, whatever the voice. */
+static void announce_begin(engine_t *e)
+{
+    const announce_config_t *an = &e->cfg->announce;
+    e->ann_due = false;
+    char path[300];
+    snprintf(path, sizeof path, "%s/%04d.wav", an->dir, e->ann_hhmm);
+    struct stat st;
+    time_t now = util_wall_time();
+    struct tm a, b;
+    if (stat(path, &st) != 0) {
+        log_info("announce: no %s — nothing said (tailchaser-announce makes it)", path);
+        return;
+    }
+    localtime_r(&now, &a);
+    time_t made = st.st_mtime;
+    localtime_r(&made, &b);
+    (void)a; (void)b;
+    if (getenv("TAILCHASER_FAKE_EPOCH") == NULL && now - made > 26 * 3600) {
+        log_warn("announce: %s is more than a day old — not said (did tailchaser-announce run?)", path);
+        return;
+    }
+    int n = 0, rate = 0;
+    int16_t *pcm = wav_load(path, &n, &rate);
+    if (!pcm || n < e->frame || rate != e->cfg->audio.sample_rate) {
+        log_warn("announce: %s is not a %d Hz 16-bit WAV — not said", path, e->cfg->audio.sample_rate);
+        free(pcm);
+        return;
+    }
+    if (n > an->max_s * rate) n = an->max_s * rate;
+    int16_t *lev = speech_prepare(e, pcm, n, an->level_db);
     free(pcm);
+    if (!lev)
+        return;
+    int frames = (n + e->frame - 1) / e->frame;
+    int16_t *whole = calloc((size_t)frames * (size_t)e->frame, sizeof(int16_t));
+    if (!whole) {
+        free(lev);
+        return;
+    }
+    memcpy(whole, lev, sizeof(int16_t) * (size_t)n);
+    free(lev);
     e->clip = whole;
     e->clip_n = frames * e->frame;
     e->clip_pos = 0;
@@ -666,6 +706,375 @@ static void announce_begin(engine_t *e)
     if (e->tx == TX_OFF) {
         key(e, "announcement");
         e->own_tx = true;
+    }
+}
+
+static uint64_t tx_blank(const engine_t *e, const struct rxl *l);
+
+/* ------------------------------------------------------------------ */
+/* [advice]: telling a station on the input how it sounds (advice.h)  */
+
+/* An over begins: is it one to judge? Only one that came after a quiet
+ * minute (somebody calling, not a QSO going on), and not more often than
+ * [advice] every_min. A receive site measures every over: its repeater
+ * judges. */
+static void adv_blocked(engine_t *e, int src, const advice_meas_t *m);
+
+static bool adv_may(const engine_t *e)
+{
+    const advice_config_t *ad = &e->cfg->advice;
+    return ad->enabled && e->role->tx && !e->block_tx &&
+           e->t_ms - e->adv_busy_at >= (uint64_t)ad->quiet_s * 1000 &&
+           (!e->adv_said || e->t_ms - e->adv_said_at >= (uint64_t)ad->every_min * 60000);
+}
+
+/* The usual speech level per receiver, and our own width on a web SDR, are
+ * kept in the state directory: a restart does not start them again from
+ * nothing (it takes ADVICE_HIST_MIN overs to know a receiver). */
+static const char *adv_src_name(const engine_t *e, int s) { return s == 0 ? "here" : e->rxl[s - 1].name; }
+
+static void adv_state_path(const engine_t *e, char *out, size_t n)
+{
+    char name[64];
+    snprintf(name, sizeof name, "advice-%s.state", e->role->name);
+    util_state_path(e->cfg->link.pki_dir, name, out, n);
+}
+
+static void adv_save(const engine_t *e)
+{
+    char path[300], tmp[310], line[400];
+    adv_state_path(e, path, sizeof path);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return;                         /* no state directory (a test, a desktop): kept in memory only */
+    for (int s = 0; s <= e->n_rxl; s++)
+        if (e->adv_usual[s].n > 0) {
+            advice_hist_text(&e->adv_usual[s], adv_src_name(e, s), line, sizeof line);
+            fprintf(f, "speech %s\n", line);
+        }
+    if (e->adv_own.n > 0) {
+        advice_hist_text(&e->adv_own, "own", line, sizeof line);
+        fprintf(f, "width %s\n", line);
+    }
+    if (fclose(f) == 0)
+        rename(tmp, path);
+    else
+        remove(tmp);
+}
+
+static void adv_load(engine_t *e)
+{
+    e->adv_loaded = true;
+    char path[300], line[512], name[64];
+    adv_state_path(e, path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    int got = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        advice_hist_t h;
+        if (!strncmp(line, "speech ", 7) && advice_hist_read(line + 7, name, sizeof name, &h)) {
+            for (int s = 0; s <= e->n_rxl; s++)
+                if (!strcmp(name, adv_src_name(e, s))) {
+                    e->adv_usual[s] = h;
+                    got++;
+                }
+        } else if (!strncmp(line, "width ", 6) && advice_hist_read(line + 6, name, sizeof name, &h)) {
+            e->adv_own = h;
+        }
+    }
+    fclose(f);
+    if (got || e->adv_own.n)
+        log_info("advice: the usual levels of %d receiver(s)%s, from %s", got,
+                 e->adv_own.n ? " and our own width on the SDR" : "", path);
+}
+
+static void adv_over_begin(engine_t *e)
+{
+    e->adv_on = true;
+    e->adv_ended = false;
+    e->adv_src = e->active > 0 ? e->active : 0;
+    advice_meas_reset(&e->adv_m);
+    e->adv_eligible = adv_may(e);
+    if (e->sdr && !(e->adv_src == 0 && e->cos_open))
+        sdr_meas_begin(e->sdr);         /* else it began when the squelch opened */
+}
+
+/* What the receiver here measured of the over, at its end. */
+static void adv_over_end(engine_t *e, bool hot, bool site_hot)
+{
+    if (!e->adv_on || e->adv_ended)
+        return;
+    e->adv_ended = true;
+    snprintf(e->adv_call, sizeof e->adv_call, "%s", e->sa_station);
+    if (e->adv_src == 0 && e->role->rx) {
+        float sp_db, sp_gain;
+        if (agc_over_stats(&e->agc, &sp_db, &sp_gain)) {
+            e->adv_m.have_speech = true;
+            e->adv_m.speech_db = sp_db;
+        }
+        e->adv_m.clip = hot && !site_hot;
+    }
+    if (e->sdr) {
+        float dev, width;
+        sdr_meas_take(e->sdr, &dev, &width);
+        e->adv_m.dev_hz = dev;
+        e->adv_m.width_hz = width;
+    }
+    /* the figures from elsewhere follow: from the receiver that had the over
+     * at once, from a web SDR as late as it is behind */
+    uint64_t wait = e->adv_src > 0 ? 1500 : 200;
+    for (int i = 0; i < e->n_rxl; i++)
+        if (e->rxl[i].adv_sdr) {
+            uint64_t w = (uint64_t)(e->rxl[i].lag_ms > 0 ? e->rxl[i].lag_ms : 2000) + 2500;
+            if (w > wait) wait = w;
+        }
+    e->adv_until = e->t_ms + wait;
+}
+
+/* The gate's verdict on the over: how much voice it had. */
+static void adv_voice(engine_t *e, const gate_report_t *r)
+{
+    bool blocked = r->pass == GATE_PASS_NONE;
+    int voiced_ms = blocked ? 0 : r->voiced_ms;
+    if (blocked) {
+        /* the gate kept it off: there is no over. A node that transmits
+         * judges the long ones; a receive site sends its figures for them,
+         * and for every one an SDR measured (its repeater's own transmitter,
+         * heard by the SDR, is how wide a narrow signal looks there) */
+        if (!r->analysed)
+            return;
+        advice_meas_t m;
+        advice_meas_reset(&m);
+        m.blocked = true;
+        m.open_ms = r->duration_ms;
+        m.voiced_ms = r->voiced_ms;
+        m.level_db = r->level_avg_db;
+        m.tone = !strcmp(r->looks_like, "tone") || r->dtmf_digits > 0;
+        m.silent = !strcmp(r->looks_like, "silence");
+        if (!e->uplink) {
+            adv_blocked(e, 0, &m);
+            return;
+        }
+        if (!e->sdr && m.open_ms <= e->cfg->advice.blocked_s * 1000)
+            return;
+        if (e->adv_on && e->adv_src == 0)
+            return;                     /* not ours to report: an over is being measured */
+        e->adv_m = m;
+        e->adv_src = 0;
+        if (e->sdr) {
+            float dev, width;
+            sdr_meas_take(e->sdr, &dev, &width);
+            e->adv_m.dev_hz = dev;
+            e->adv_m.width_hz = width;
+        }
+        e->adv_on = true;
+    }
+    if (!e->adv_on) {
+        if (!e->uplink)
+            return;
+        advice_meas_reset(&e->adv_m);
+        e->adv_src = 0;
+        if (e->sdr) {
+            float dev, width;
+            sdr_meas_take(e->sdr, &dev, &width);
+            e->adv_m.dev_hz = dev;
+            e->adv_m.width_hz = width;
+        }
+        e->adv_on = true;
+    }
+    if (e->adv_src != 0)
+        return;
+    int need = e->cfg->repeater.roger_min_voice_ms > 500 ? e->cfg->repeater.roger_min_voice_ms : 500;
+    e->adv_m.voice = voiced_ms >= need;
+    if (e->uplink) {
+        /* a receive site: the figures go to the repeater, in the squelch
+         * message after the one that closed the over */
+        char line[128];
+        advice_line(&e->adv_m, line, sizeof line);
+        nettrx_over_report(e->uplink, line);
+        log_info("advice: the over's figures, for the repeater — %s", line + strlen(ADVICE_LINE_PREFIX));
+        e->adv_on = false;
+    }
+}
+
+/* All the figures are in (or a new over began): judge. */
+static void adv_resolve(engine_t *e)
+{
+    if (!e->adv_on)
+        return;
+    e->adv_on = false;
+    if (!e->role->tx)
+        return;
+    const advice_meas_t *m = &e->adv_m;
+    const char *who = e->adv_src > 0 ? e->rxl[e->adv_src - 1].name : "the receiver here";
+    if (m->dev_hz >= 0.0f || m->width_hz > 0.0f)
+        log_info("advice: the over measured by an SDR —%s%.0f Hz peak deviation%s%.1f kHz wide on the waterfall",
+                 m->dev_hz >= 0.0f ? " " : " no ", m->dev_hz >= 0.0f ? (double)m->dev_hz : 0.0,
+                 m->width_hz > 0.0f ? ", " : ", not ", m->width_hz > 0.0f ? (double)m->width_hz / 1000.0 : 0.0);
+    char why[160];
+    advice_kind_t k = ADVICE_NONE;
+    if (e->adv_eligible)
+        k = advice_judge(&e->cfg->advice, m, &e->adv_usual[e->adv_src], &e->adv_own, why, sizeof why);
+    if (m->voice && m->have_speech) {
+        advice_hist_add(&e->adv_usual[e->adv_src], m->speech_db);
+        adv_save(e);
+    }
+    if (k == ADVICE_NONE) {
+        if (e->adv_eligible)            /* a call after a quiet spell: say what was found */
+            log_info("advice: %s on %s — nothing to say (%s)", e->adv_call[0] ? e->adv_call : "the station", who, why);
+        return;
+    }
+    e->adv_due = k;
+    e->adv_due_at = e->t_ms + 400;
+    e->adv_due_until = e->t_ms + 30000;
+    log_info("advice: %s on %s — %s (%s)", e->adv_call[0] ? e->adv_call : "the station", who, advice_words(k), why);
+}
+
+/* An opening the gate kept off, longer than [advice] blocked_s: a station
+ * whose voice is too weak to pass? Judged at once, there is no over. */
+static void adv_blocked(engine_t *e, int src, const advice_meas_t *m)
+{
+    const advice_config_t *ad = &e->cfg->advice;
+    if (!e->role->tx || ad->blocked_s <= 0 || m->open_ms <= ad->blocked_s * 1000)
+        return;
+    if (e->adv_on)
+        adv_resolve(e);                 /* one still waiting for its figures */
+    e->adv_on = e->adv_ended = true;
+    e->adv_src = src;
+    e->adv_m = *m;
+    snprintf(e->adv_call, sizeof e->adv_call, "%s", e->sa_station);
+    e->adv_eligible = adv_may(e);
+    adv_resolve(e);
+}
+
+/* A receive site's figures for an over (its line of text), or a web SDR's. */
+static void adv_remote(engine_t *e, int i, const advice_meas_t *r)
+{
+    struct rxl *l = &e->rxl[i];
+    bool sdr = r->dev_hz >= 0.0f || r->width_hz > 0.0f;
+    if (sdr)
+        l->adv_sdr = true;
+    bool ours = !(e->adv_on && e->adv_src == i + 1) && !e->role->repeater &&
+                (e->tx != TX_OFF || e->t_ms - e->tx_off_at < tx_blank(e, l) + 2000);
+    if (ours) {
+        /* our own transmitter, heard on the SDR: how wide a narrow signal
+         * looks there — the measure for the stations */
+        if (r->width_hz > 0.0f && r->voice) {
+            advice_hist_add(&e->adv_own, r->width_hz);
+            adv_save(e);
+            log_info("advice: our own transmitter, %.1f kHz wide on %s's waterfall", (double)r->width_hz / 1000.0,
+                     l->name);
+        } else if (r->width_hz > 0.0f) {
+            /* Morse or a beep is far narrower than a voice: not the measure */
+            log_info("advice: our own transmitter, %.1f kHz wide on %s's waterfall — no voice on it, not counted",
+                     (double)r->width_hz / 1000.0, l->name);
+        }
+        return;
+    }
+    if (r->blocked) {
+        adv_blocked(e, i + 1, r);
+        return;
+    }
+    if (!e->adv_on)
+        return;                         /* too late for the over, or nothing was waiting for it */
+    if (e->adv_src == i + 1) {
+        e->adv_m.voice = r->voice;
+        e->adv_m.have_speech = r->have_speech;
+        e->adv_m.speech_db = r->speech_db;
+        e->adv_m.clip = r->clip;
+    }
+    if (r->dev_hz > e->adv_m.dev_hz)
+        e->adv_m.dev_hz = r->dev_hz;
+    if (r->width_hz > e->adv_m.width_hz)
+        e->adv_m.width_hz = r->width_hz;
+}
+
+/* Say it: the callsign (when the station's data frame gave it) in Morse,
+ * then the voice clip that tailchaser-announce made — or, without one, the
+ * word in Morse. */
+static void advice_begin(engine_t *e)
+{
+    advice_kind_t k = e->adv_due;
+    e->adv_due = ADVICE_NONE;
+    const ident_config_t *id = &e->cfg->ident;
+    int rate = e->cfg->audio.sample_rate;
+    char call[SUBAUDIO_CALL + 1] = "";
+    if (e->adv_call[0])
+        cw_sanitize(e->adv_call, call, (int)sizeof call);
+
+    char path[300];
+    snprintf(path, sizeof path, "%s/advice-%s.wav", e->cfg->announce.dir, advice_name(k));
+    int vn = 0, vrate = 0;
+    int16_t *voice = NULL;
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        int16_t *raw = wav_load(path, &vn, &vrate);
+        if (raw && vrate == rate && vn >= e->frame) {
+            if (vn > e->cfg->announce.max_s * rate) vn = e->cfg->announce.max_s * rate;
+            voice = speech_prepare(e, raw, vn, e->cfg->advice.level_db);
+        } else {
+            log_warn("advice: %s is not a %d Hz 16-bit WAV — the word goes in Morse", path, rate);
+        }
+        free(raw);
+    }
+    char text[48];
+    if (voice) snprintf(text, sizeof text, "%s", call);
+    else       snprintf(text, sizeof text, "%s%s%s", call, call[0] ? " " : "", advice_morse(k));
+    int mn = 0;
+    int16_t *morse = text[0] ? cw_render(text, id->wpm, id->pitch_hz, id->level_db, rate, 0, 0, &mn) : NULL;
+
+    int lead = rate * 300 / 1000, gap = morse && voice ? rate * 400 / 1000 : 0;
+    int n = lead + mn + gap + (voice ? vn : 0);
+    int frames = (n + e->frame - 1) / e->frame;
+    int16_t *whole = calloc((size_t)frames * (size_t)e->frame, sizeof(int16_t));
+    if (!whole || (!morse && !voice)) {
+        free(whole);
+        free(morse);
+        free(voice);
+        return;
+    }
+    if (morse) memcpy(whole + lead, morse, sizeof(int16_t) * (size_t)mn);
+    if (voice) memcpy(whole + lead + mn + gap, voice, sizeof(int16_t) * (size_t)vn);
+    free(morse);
+    free(voice);
+    e->clip = whole;
+    e->clip_n = frames * e->frame;
+    e->clip_pos = 0;
+    e->adv_said = true;
+    e->adv_said_at = e->t_ms;
+    e->n_advice++;
+    e->adv_last_kind = k;
+    e->adv_last = util_wall_time();
+    snprintf(e->adv_last_call, sizeof e->adv_last_call, "%s", e->adv_call);
+    log_info("advice: told %s that %s — %s", e->adv_call[0] ? e->adv_call : "the station", advice_words(k),
+             !voice ? "in Morse" : mn ? "its callsign in Morse, then the voice clip" : "with the voice clip");
+    if (e->tx == TX_OFF) {
+        key(e, "advice");
+        e->own_tx = true;
+    }
+}
+
+/* Every frame of a node that transmits. */
+static void adv_tick(engine_t *e, bool rx_free)
+{
+    if (!e->adv_loaded)
+        adv_load(e);                    /* the receiver links are all known by now */
+    if (e->tx != TX_OFF || e->local_over || e->net_active)
+        e->adv_busy_at = e->t_ms;
+    if (e->adv_on && e->adv_ended && e->t_ms >= e->adv_until)
+        adv_resolve(e);
+    if (e->adv_due == ADVICE_NONE)
+        return;
+    bool quiet = !e->clip && !e->beep_pending && e->rq_len == 0 && e->nq_len == 0 && !e->net_active &&
+                 !e->local_over && rx_free && !e->ident_due && !e->ack[0] && !e->ann_due && !e->test_due;
+    if (quiet && e->t_ms >= e->adv_due_at)
+        advice_begin(e);
+    else if (e->t_ms >= e->adv_due_until) {
+        log_info("advice: not said — the frequency stayed in use");
+        e->adv_due = ADVICE_NONE;
     }
 }
 
@@ -1093,6 +1502,8 @@ static void tx_tick(engine_t *e)
         }
     }
 
+    adv_tick(e, rx == RX_FREE);
+
     switch (e->tx) {
     case TX_OFF:
         return;
@@ -1463,6 +1874,8 @@ static void rx_over_begin(engine_t *e)
     const subaudio_station_t *who;
     int   who_n;
     float who_db;
+    adv_resolve(e);                     /* the one before: judged with what came in */
+    adv_over_begin(e);
     e->local_over = true;
     if (!station_now(e, &who, &who_n, &who_db))     /* nobody has said who this is yet */
         e->sa_station[0] = '\0';
@@ -1501,6 +1914,7 @@ static void rx_over_end(engine_t *e)
     if (e->uplink)
         nettrx_squelch(e->uplink, false, siglev_now(e));
     e->local_over = false;
+    bool adv_hot = false, adv_site_hot = false;
     if (e->role->rx && !e->role->sdr) {
         /* Did this over come in too hot? It clipped, and its speech was loud.
          * Full-scale samples under quiet speech are clicks or the noise burst
@@ -1511,6 +1925,13 @@ static void rx_over_end(engine_t *e)
         bool have = agc_over_stats(&e->agc, &sp_db, &sp_gain);
         bool hot = e->in_clip >= IN_CLIP_MIN && (!have || sp_db >= IN_HOT_DB);
         sa_clipped(e, hot);
+        adv_hot = hot;
+        {   /* the input too hot for everybody (capture_auto's case): not this station's fault */
+            int before = 0;
+            for (int i = 0; i < IN_HOT_OF; i++)
+                before += e->in_hot[i];
+            adv_site_hot = before >= IN_HOT_N - 1;
+        }
         if (hot)
             log_info("rx: the input clipped in this over (%ld samples at full scale)", e->in_clip);
         else if (e->in_clip >= IN_CLIP_MIN)
@@ -1542,6 +1963,7 @@ static void rx_over_end(engine_t *e)
         e->beep_at = e->t_ms + (uint64_t)e->cfg->repeater.roger_delay_ms;
     }
     e->rpt_lockout = false;
+    adv_over_end(e, adv_hot, adv_site_hot);
     float in_db, gain_db;
     if (agc_over_stats(&e->agc, &in_db, &gain_db))
         log_info("rx: normaliser — speech %.0f dBFS in, %+.0f dB, %.0f dBFS out; "
@@ -2142,6 +2564,11 @@ static void station_listen(engine_t *e, const audio_frame_t *f)
 /* A receiver elsewhere heard the frame, and its link says so. */
 void engine_remote_station(engine_t *e, int i, const char *line)
 {
+    advice_meas_t am;
+    if (advice_parse(line, &am)) {          /* a receive site's figures for an over */
+        adv_remote(e, i, &am);
+        return;
+    }
     struct rxl *l = &e->rxl[i];
     subaudio_station_t st;
     int   frames;
@@ -2186,6 +2613,10 @@ static void sink_report(void *ctx, const gate_report_t *r)
     bool would_block = monitor && r->would == GATE_PASS_NONE;
     bool sent = !blocked && e->local_sent > 0;
     bool up = e->role->uplink;              /* a receiver: the destination is its repeater */
+    /* a repeater judges only what it passed on; a receive site sends its
+     * figures for every opening — its repeater's own transmitter, heard by an
+     * SDR, is how wide a narrow signal looks there, Morse or not */
+    adv_voice(e, r);
 
     /* An opening that is kept off the talkgroup, or would be, gets the numbers
      * that say why. */
@@ -2484,6 +2915,8 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
         if (cos != e->cos_open) {
             e->cos_open = cos;
             if (!cos) e->rssi = -1;
+            if (cos && e->sdr)
+                sdr_meas_begin(e->sdr);     /* [advice]: from the start of the opening */
             if (cos && e->ctcss_on)
                 log_debug("radio: squelch open — tone at %.0f dBFS, %.0f dB above the noise",
                           (double)e->ctcss.open_level_db, (double)e->ctcss.open_snr_db);
@@ -2536,6 +2969,7 @@ bool engine_wants_rssi(const engine_t *e)
 }
 
 void engine_set_monitor(engine_t *e, struct monitor *m) { e->monitor = m; }
+void engine_set_sdr(engine_t *e, sdr_t *sdr) { e->sdr = sdr; }
 
 int engine_add_rxlink(engine_t *e, netrx_t *link, const char *name, float siglev_offset, int lag_ms)
 {
@@ -2661,6 +3095,11 @@ void engine_push_status(engine_t *e)
     d->tx_total_ms  = e->tx_total_ms + (e->tx != TX_OFF ? (unsigned long)(e->t_ms - e->tx_since) : 0);
     d->tx_timeouts  = e->n_timeouts;
     d->idents       = e->n_idents;
+    d->advice_on    = e->cfg->advice.enabled && e->role->tx;
+    d->advice_count = e->n_advice;
+    d->advice_last  = e->adv_last;
+    snprintf(d->advice_kind, sizeof d->advice_kind, "%s", e->n_advice ? advice_name(e->adv_last_kind) : "");
+    snprintf(d->advice_call, sizeof d->advice_call, "%s", e->adv_last_call);
     status_unlock(e->status);
 }
 
@@ -2762,6 +3201,10 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
         else
             log_info("subaudio: a station's own data frame is taken off the audio of the receivers");
     }
+    if (cfg->advice.enabled && role->tx)
+        log_info("advice: a station that calls after %d s of quiet is told when its audio clips, is too low "
+                 "or its signal is too wide — at most once in %d min ([advice])",
+                 cfg->advice.quiet_s, cfg->advice.every_min);
     e->sa_limit = e->shape.limit;
     if (role->tx && cfg->subaudio.enabled) {
         /* added after the limiter, like a CTCSS tone, at a level that follows

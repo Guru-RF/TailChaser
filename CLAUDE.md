@@ -12,6 +12,10 @@ user manual, and its "Layout" section maps the source files. The other docs:
 `docs/SUBAUDIO-INPUT.md` (the frame a user's radio sends under its own voice)
 `docs/SUBAUDIO-INPUT-IMPLEMENTATION.md` (how the node reads it) and
 `docs/SUBAUDIO-INPUT-RT950.md` (sending it from a Radtel RT-950 Pro on Ferrite).
+`[advice]` (README "Advice to a station on the input", `src/advice.c`) tells
+a station that clips, is too low or too wide: the receiver that heard the over
+measures (an SDR: deviation or waterfall width, in `sdr.c`), the node that
+transmits judges and speaks.
 
 ## Build and test
 

@@ -307,6 +307,33 @@ provider      = openai     # openai (and services with the same API) | elevenlab
 #voice        = alloy      # elevenlabs: the voice id
 #style        = Calm and clear, like a radio announcer.   # openai: how to say it
 
+# Advice to a station on the input: when a station calls after a quiet
+# minute and its audio clips, is much quieter than the others here, or its
+# signal is too wide, the node tells it once, after the over (after the roger
+# beep). With a voice clip when tailchaser-announce has made one from the
+# texts below (<[announce] dir>/advice-clip.wav, advice-low.wav,
+# advice-wide.wav; it needs the voice service of [announce]), else in Morse:
+# CLIP, LOW, WIDE — with the station's callsign in front when its radio sent
+# it in a data frame. "Too wide" needs an SDR that hears the input: one on the
+# USB port measures the deviation, a web SDR (OpenWebRX) the width on its
+# waterfall.
+[advice]
+enabled        = true
+quiet_s        = 60       # only an over that came after this much silence
+every_min      = 10       # at most once in this many minutes
+low_db         = 10       # too low: speech this far under the usual level here
+blocked_s      = 5        # ...or a call the gate kept off, longer than this, with a voice
+                          # in it too weak to pass (0 = only overs that passed)
+                          #   (the median of the last 20 overs; 0 = never)
+wide_hz        = 3500     # too wide: more peak deviation than this (an SDR on USB;
+                          #   a 25 kHz node: 6000)
+wide_width_hz  = 16000    # ...or wider than this on a web SDR's waterfall,
+wide_margin_hz = 3000     #   or this much wider than our own transmitter there
+level_db       = -16      # the voice clip is brought to this level (dBFS RMS)
+#clip_text     = "Your audio is clipping. Please turn your microphone gain down."
+#low_text      = "Your audio is very low. Please speak up, or turn your microphone gain up."
+#wide_text     = "Your signal is too wide. Please set your radio to narrow."
+
 # A data frame under the transmit audio, like RDS under broadcast FM: this
 # node's callsign, the talkgroup, who is talking, and whether the station on
 # the input clips (docs/SUBAUDIO.md). It sits at 260..300 Hz, between the

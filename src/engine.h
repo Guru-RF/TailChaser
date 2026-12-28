@@ -71,6 +71,8 @@ void engine_remote_station(engine_t *e, int link, const char *line);
 /* A receiver elsewhere; returns its number (the `link` of the calls above). */
 struct monitor;
 void engine_set_monitor(engine_t *e, struct monitor *m);     /* listening in */
+struct sdr;
+void engine_set_sdr(engine_t *e, struct sdr *sdr);          /* [advice]: what the SDR measures of an over */
 int  engine_add_rxlink(engine_t *e, netrx_t *link, const char *name, float siglev_offset, int lag_ms);
 
 /* A test transmission (tones), as soon as the transmitter is free. */

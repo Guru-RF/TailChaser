@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later — TailChaser, see LICENSE and AUTHORS */
 /* iqgen — a stand-in for rtl_sdr / hydrasdr_rx, for the tests.
  *
- *   iqgen u8|s16|f32 <rate> <offset_hz> [<tone_hz>]
+ *   iqgen u8|s16|f32 <rate> <offset_hz> [<tone_hz> [<deviation_hz>]]
  *
  * Samples on stdout, in real time, for ever: 6 s of an empty channel, 3 s of
  * a carrier <offset_hz> from the centre, FM with a 1 kHz tone (1.5 kHz
- * deviation) and, when asked, a CTCSS tone under it — and again.
+ * deviation, or <deviation_hz>) and, when asked, a CTCSS tone under it (400 Hz
+ * deviation) — and again.
  */
 #include <math.h>
 #include <stdint.h>
@@ -27,7 +28,7 @@ int main(int argc, char **argv)
         return 2;
     int fmt = !strcmp(argv[1], "u8") ? 0 : !strcmp(argv[1], "s16") ? 1 : 2;
     int rate = atoi(argv[2]);
-    double off = atof(argv[3]), sub = argc > 4 ? atof(argv[4]) : 0.0;
+    double off = atof(argv[3]), sub = argc > 4 ? atof(argv[4]) : 0.0, dev = argc > 5 ? atof(argv[5]) : 1500.0;
     int blk = rate / 50;
     uint8_t *out = malloc((size_t)blk * 8);
     double carrier = 0.0, t1 = 0.0, t2 = 0.0;
@@ -41,7 +42,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < blk; i++) {
             t1 += 2.0 * M_PI * 1000.0 / rate;
             t2 += 2.0 * M_PI * sub / rate;
-            carrier += 2.0 * M_PI * (off + 1500.0 * sin(t1) + (sub > 0 ? 400.0 * sin(t2) : 0.0)) / rate;
+            carrier += 2.0 * M_PI * (off + dev * sin(t1) + (sub > 0 ? 400.0 * sin(t2) : 0.0)) / rate;
             double a = on ? 0.4 : 0.0;
             double I = a * cos(carrier) + 0.02 * gauss(), Q = a * sin(carrier) + 0.02 * gauss();
             if (fmt == 0) {
