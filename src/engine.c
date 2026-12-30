@@ -111,6 +111,7 @@ struct engine {
     bool     ctcss_on, line_on, deemph_on;  /* software tone squelch; a squelch line; de-emphasis */
     ctcss_t  ctcss;
     deemph_t deemph;
+    band_t   rx_band, tx_band;      /* the voice band, for an SA818 with its filters off */
     bool     noise_on;              /* the signal level comes from the receiver noise */
     bool     sdr_open;              /* a web SDR: the squelch made from its hiss      */
     int      sdr_settle;
@@ -501,6 +502,7 @@ static void unkey(engine_t *e)
     e->tx = TX_OFF;
     e->tx_off_at = e->t_ms;
     txshape_reset(&e->shape);           /* the next transmission starts clean */
+    band_reset(&e->tx_band);
     subaudio_clear_reset(&e->sa_clear);
     txcomp_reset(&e->comp);
     e->tx_total_ms += (unsigned long)ms;
@@ -1369,6 +1371,7 @@ static void feed(engine_t *e)
         if (e->tx_level != 1.0f)
             for (int i = 0; i < e->frame; i++)
                 out[i] = sat16((float)out[i] * e->tx_level);
+        band_process(&e->tx_band, out, e->frame);
         txshape_process(&e->shape, out, e->frame);
         if (audio_tx_push(e->audio, out, e->frame) != 0)
             break;
@@ -2892,6 +2895,7 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
                 cos = ctcss_process(&e->ctcss, pcm, e->line_on ? cos : true);
             if (e->deemph_on)
                 deemph_process(&e->deemph, pcm, f->n);
+            band_process(&e->rx_band, pcm, f->n);       /* after the hiss and the tones were measured */
             monitor_feed(e->monitor, MONITOR_RX, pcm, f->n);    /* what the receiver gives, squelch or not */
         }
         /* One radio (simplex): while the transmitter is keyed the receiver
@@ -3148,6 +3152,21 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
     if (role->rx && cfg->audio.deemphasis) {
         deemph_init(&e->deemph, cfg->audio.sample_rate);
         e->deemph_on = true;
+    }
+    /* An SA818 with its own high-pass or low-pass off ([radio] filter_*): the
+     * voice band is made here, both ways — the transmitter would otherwise
+     * send everything up to 8 kHz, lifted by the pre-emphasis. */
+    {
+        const radio_config_t *r = &cfg->radio;
+        bool hp = r->type == RADIO_SA818 && r->filter_highpass != 0;
+        bool lp = r->type == RADIO_SA818 && r->filter_lowpass != 0;
+        band_init(&e->rx_band, cfg->audio.sample_rate, role->rx && hp, role->rx && lp);
+        band_init(&e->tx_band, cfg->audio.sample_rate, role->tx && hp, role->tx && lp);
+        if (hp || lp)
+            log_info("radio: the SA818's own%s%s filter%s off: %s in software, %s",
+                     hp ? " high-pass" : "", lp ? (hp ? " and low-pass" : " low-pass") : "", hp && lp ? "s are" : " is",
+                     hp && lp ? "300-3000 Hz" : hp ? "300 Hz up" : "3000 Hz down",
+                     role->rx && role->tx ? "received and transmitted" : role->tx ? "transmitted" : "received");
     }
     e->tx_gain = powf(10.0f, cfg->tx.gain_db / 20.0f);
     e->tx_level = powf(10.0f, cfg->tx.level_db / 20.0f);

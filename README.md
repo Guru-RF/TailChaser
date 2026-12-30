@@ -295,7 +295,16 @@ released just after. `refresh_after_tx = true` gives the SA818 its filter
 settings again after every transmission, for a module that loses them next to
 a PA. `[tx] preemphasis = true` does the 6 dB/octave pre-emphasis in software
 for a module whose own is bypassed; `limit_db` puts a ceiling on what goes to
-the modulator.
+the modulator. An SA818 whose high-pass or low-pass is bypassed (`[radio]
+filter_highpass`, `filter_lowpass` = 1) gets the voice band in software
+instead, both ways: 300 Hz up and 3000 Hz down, 24 dB/octave, on what it
+receives (after the hiss and the tones were measured) and on what it transmits.
+Without it a module that passes the audio flat transmits everything up to
+8 kHz, lifted by the pre-emphasis: a wider signal. On an SA818Pro on 2 m that
+was set up like this (filters off, emphasis in software, `bandwidth = wide`)
+a 1 kHz tone at full level gave 1.1 kHz deviation, clean, measured with a
+PortaRF; the TLV320AIC3204's line output clips a little above that, so more
+gain gives distortion, not deviation. `tests/band.py`.
 
 **More punch on the air** (`[tx] compress`, off): the speech that is
 transmitted goes through a compressor, 2:1 above -10 dBFS (on speech the
@@ -1126,7 +1135,7 @@ src/bin/*.c        one-line main()s: the five programs (src/role.c says what
 src/main.c         start-up, the poll loop
 src/engine.c       the node logic for all roles, the voter
 src/gate.c vad.c dtmf.c      the squelch gate, voice detector, DTMF decoder
-src/audioproc.c    normaliser, de-emphasis, transmit shaper
+src/audioproc.c    normaliser, de-emphasis, the voice band, transmit shaper
 src/ctcss.c        tone squelch in software
 src/reflector.c refmsg.c refcrypto.c tls.c pki.c srv.c   SvxReflector client
 src/nettrx.c       RemoteTrx server (receiver)     src/netrx.c   its client (transmitter)

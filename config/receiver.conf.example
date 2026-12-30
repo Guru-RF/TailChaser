@@ -82,6 +82,8 @@ volume        = 1                          # 1..8 chip audio level
 filter_emphasis = 0                        # SA818 audio filters: 0 = enabled, 1 = bypassed.
 filter_highpass = 0                        #   With an RX tone, leave the high-pass ON — it
 filter_lowpass  = 0                        #   strips the tone from the audio.
+                                           #   Bypassed, the program does that band
+                                           #   itself: 300 Hz up, 3000 Hz down.
 cos_line      = 12                         # GPIO12 = SA818 SQ pin. none = the radio has no
 cos_active_low= true                       #   squelch line: see [ctcss].
 ptt_line      = 16                         # GPIO16 = SA818 PTT. A receiver never keys it:

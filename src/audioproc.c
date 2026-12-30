@@ -75,6 +75,53 @@ void deemph_process(deemph_t *d, int16_t *pcm, int n)
     d->y = y;
 }
 
+/* ---- the voice band ---- */
+
+static void band_sec(band_sec_t *q, double fs, double f0, double Q, bool high)
+{
+    double w = 2.0 * 3.14159265358979 * f0 / fs, cw = cos(w), al = sin(w) / (2.0 * Q), a0 = 1.0 + al;
+    double k = high ? (1.0 + cw) / 2.0 : (1.0 - cw) / 2.0;
+    q->b0 = (float)(k / a0);
+    q->b1 = (float)((high ? -2.0 * k : 2.0 * k) / a0);
+    q->b2 = (float)(k / a0);
+    q->a1 = (float)(-2.0 * cw / a0);
+    q->a2 = (float)((1.0 - al) / a0);
+    q->z1 = q->z2 = 0.0f;
+}
+
+void band_init(band_t *b, int sample_rate, bool highpass, bool lowpass)
+{
+    memset(b, 0, sizeof *b);
+    static const double Q[2] = { 0.5412, 1.3066 };      /* two sections: 4th-order Butterworth */
+    for (int i = 0; i < 2; i++) {
+        if (highpass) band_sec(&b->sec[b->n++], sample_rate, 300.0, Q[i], true);
+        if (lowpass)  band_sec(&b->sec[b->n++], sample_rate, 3000.0, Q[i], false);
+    }
+}
+
+void band_reset(band_t *b)
+{
+    for (int i = 0; i < b->n; i++)
+        b->sec[i].z1 = b->sec[i].z2 = 0.0f;
+}
+
+void band_process(band_t *b, int16_t *pcm, int n)
+{
+    if (b->n == 0)
+        return;
+    for (int i = 0; i < n; i++) {
+        float x = (float)pcm[i];
+        for (int k = 0; k < b->n; k++) {        /* transposed direct form II */
+            band_sec_t *q = &b->sec[k];
+            float y = q->b0 * x + q->z1;
+            q->z1 = q->b1 * x - q->a1 * y + q->z2;
+            q->z2 = q->b2 * x - q->a2 * y;
+            x = y;
+        }
+        pcm[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : lrintf(x));
+    }
+}
+
 void noisemeter_init(noisemeter_t *m, int sample_rate, int above_hz)
 {
     memset(m, 0, sizeof *m);

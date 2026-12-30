@@ -76,6 +76,18 @@ typedef struct { float a, gain, y; } deemph_t;
 void deemph_init(deemph_t *d, int sample_rate);
 void deemph_process(deemph_t *d, int16_t *pcm, int n);
 
+/* ---- the voice band: what an SA818's own filters do, in software ----
+ *
+ * For a radio whose high-pass and low-pass are bypassed ([radio]
+ * filter_highpass / filter_lowpass = 1): 4th-order Butterworth, 300 Hz up
+ * and 3000 Hz down, each only when asked for. */
+typedef struct { float b0, b1, b2, a1, a2, z1, z2; } band_sec_t;
+typedef struct { band_sec_t sec[4]; int n; } band_t;
+
+void band_init(band_t *b, int sample_rate, bool highpass, bool lowpass);
+void band_process(band_t *b, int16_t *pcm, int n);
+void band_reset(band_t *b);
+
 /* ---- a signal meter from the noise ----
  *
  * An FM receiver hisses, and the stronger the signal the less it does. Above

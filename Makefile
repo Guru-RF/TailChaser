@@ -143,6 +143,7 @@ check: $(BINS) dtmftest gatetest agctest ctcsstest opuspkt iqgen subaudiotest
 	python3 tests/subaudio.py ./subaudiotest ./tailchaser-duplex ./tailchaser-simplex
 	python3 tests/subaudio_input.py ./subaudiotest ./tailchaser-duplex ./tailchaser-simplex ./tailchaser-receiver ./tailchaser-transmitter
 	python3 tests/advice.py ./subaudiotest ./tailchaser-duplex ./tailchaser-receiver ./tailchaser-transmitter
+	python3 tests/band.py ./tailchaser-duplex
 	python3 tests/dtmf.py ./dtmftest ./gatetest
 	python3 tests/agc.py ./agctest
 	python3 tests/ctcss.py ./ctcsstest ./tailchaser-receiver
