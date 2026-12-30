@@ -5,6 +5,7 @@
     python3 tests/band.py ./tailchaser-duplex
 
 Two duplex repeaters hear the same input: 150, 1000 and 5000 Hz at once.
+[audio] line_gain_db (the TLV320 line-out driver) is read and range-checked.
 - chip: [radio] filter_highpass / filter_lowpass = 0, the module's own
   filters do the work: the program passes all three tones on as they came.
 - soft: both = 1, the module passes the audio flat: the program makes the
@@ -17,6 +18,7 @@ About 15 seconds. Standard library only.
 import math
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -39,9 +41,9 @@ def goertzel_db(x, f):
     return 20 * math.log10(amp / math.sqrt(2) / 32768 + 1e-9)
 
 
-def conf(ref, tmp, name, audio, filt):
+def conf(port, tmp, name, audio, filt, extra=""):
     return f"""[reflector]
-host = 127.0.0.1:{ref.port}
+host = 127.0.0.1:{port}
 callsign = {CALL}
 auth_key = e2e-secret
 default_tg = 8
@@ -69,7 +71,7 @@ enabled = false
 mode = off
 
 [audio]
-alsa_device = file:{audio},pause:3000
+{extra}alsa_device = file:{audio},pause:3000
 tx_record = {tmp}/tx-{name}.wav
 
 [status]
@@ -81,7 +83,7 @@ bind = 127.0.0.1
 def run(exe, tmp, name, audio, filt, out):
     ref = Reflector(tmp, proto=2, auth_key="e2e-secret")
     radio = Sa818()
-    node = Node(exe, tmp, name, conf(ref, tmp, name, audio, filt), T0, radio)
+    node = Node(exe, tmp, name, conf(ref.port, tmp, name, audio, filt), T0, radio)
     try:
         time.sleep(10)
     finally:
@@ -135,6 +137,17 @@ def main():
     else:
         check(False, "soft: the repeater transmitted the input")
     check(rc == 0, "clean exit (soft)")
+    # [audio] line_gain_db: the TLV320's line-out driver; read and checked (the
+    # mixer itself needs the codec, not here)
+    for v, ok in (("2", True), ("-6", True), ("12", True), ("13", False), ("-7", False)):
+        path = f"{tmp}/lg.conf"
+        with open(path, "w") as f:
+            f.write(conf(5300, tmp, "lg", wav, 0, f"line_gain_db = {v}\n"))
+        t = subprocess.run([exe, "-t", "-c", path], capture_output=True, text=True)
+        said = (t.stdout + t.stderr).strip().splitlines()
+        check((t.returncode == 0) == ok and (ok or "line_gain_db must be -6..12" in t.stdout + t.stderr),
+              f"[audio] line_gain_db = {v}: {'taken' if ok else 'refused'}  [{said[-1] if said else ''}]")
+
     print(check.title)
     for l in check.lines:
         print(l)

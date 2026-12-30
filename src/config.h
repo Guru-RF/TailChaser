@@ -156,6 +156,8 @@ typedef struct {
     int  capture_pct;       /* sound card input gain, 0..100 (-1 = leave alone): what
                              * that is on a WM8960 and on a TLV320 is in mixer.h   */
     int  playback_pct;      /* sound card output level, 0..100 (-1 = leave alone)   */
+    int  line_gain_db;      /* TLV320AIC3204: the analog line-out driver behind the
+                             * converter, -6..12 dB (WM8960: not used)               */
     bool capture_auto;      /* turn capture_pct down when overs clip, and save it   */
     float preamp_db;        /* software gain on received audio, before the normaliser */
     bool  normalize;        /* bring every received over to the same loudness       */
@@ -227,6 +229,14 @@ typedef struct {
     int   wide_margin_hz;   /* ...or this much wider than our own transmitter there */
     float level_db;         /* the voice clip is brought to this level (dBFS RMS)  */
 } advice_config_t;
+
+/* [parrot] — a simplex node that plays every over back on the air, after it,
+ * and sends nothing to the talkgroup: for hearing (and measuring) your own
+ * audio as the node transmits it. */
+typedef struct {
+    bool enabled;
+    int  max_s;             /* the longest over that is kept (the rest is not) */
+} parrot_config_t;
 
 /* [subaudio] — a short data frame under what is transmitted (docs/SUBAUDIO.md):
  * this node's callsign, the talkgroup, who is talking, and whether the station
@@ -334,6 +344,7 @@ typedef struct {
     radio_config_t  radio;
     announce_config_t announce;
     advice_config_t   advice;
+    parrot_config_t   parrot;
     subaudio_config_t subaudio;
     location_config_t location;
     ctcss_config_t ctcss;

@@ -347,6 +347,10 @@ playback_pct  = 77         # sound card output level 0..100 — audio to the rad
                            #   codec's routes are set too: in on IN1_L, out on LOL.
                            # "keep" = do not touch that level. Another sound card
                            # is left alone: set it with alsamixer.
+#line_gain_db = 0          # TLV320AIC3204 only: the line-out driver after the
+                           #   converter, -6..12 dB. playback_pct ends at 0 dB; a
+                           #   radio that wants more drive gets it here. Measure:
+                           #   the radio's own limiter, not this, is usually the end.
 
 # Every station comes in at its own level — its deviation, its microphone, this
 # receiver's sound card. Before the audio goes to the talkgroup and the transmitter

@@ -31,6 +31,7 @@ void config_defaults(config_t *cfg, const role_t *role)
     cfg->audio.buffer_periods = 4;
     cfg->audio.capture_pct    = 50;
     cfg->audio.playback_pct   = 77;
+    cfg->audio.line_gain_db   = 0;
     cfg->audio.capture_auto   = true;
     cfg->audio.preamp_db      = 0.0f;
     cfg->audio.normalize             = true;
@@ -70,6 +71,8 @@ void config_defaults(config_t *cfg, const role_t *role)
     cfg->advice.every_min      = 10;
     cfg->advice.low_db         = 10.0f;
     cfg->advice.blocked_s      = 5;
+    cfg->parrot.enabled        = false;
+    cfg->parrot.max_s          = 15;
     cfg->advice.wide_hz        = 3500;
     cfg->advice.wide_width_hz  = 16000;
     cfg->advice.wide_margin_hz = 3000;
@@ -577,6 +580,7 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
             if (!strcasecmp(v, "keep")) { a->playback_pct = -1; return 1; }
             INT(a->playback_pct);
         }
+        if (!strcmp(key, "line_gain_db")) INT(a->line_gain_db);
         if (!strcmp(key, "preamp_db")) FLT(a->preamp_db);
         if (!strcmp(key, "tx_record")) STR(a->tx_record);
     } else if (!strcmp(sec, "gpio")) {
@@ -656,6 +660,9 @@ static int set_key(config_t *cfg, const char *sec, const char *key, char *v)
         if (!strcmp(key, "level_db"))       FLT(ad->level_db);
         if (!strcmp(key, "clip_text") || !strcmp(key, "low_text") || !strcmp(key, "wide_text"))
             return 1;   /* for tailchaser-announce */
+    } else if (!strcmp(sec, "parrot")) {
+        if (!strcmp(key, "enabled")) BOOL(cfg->parrot.enabled);
+        if (!strcmp(key, "max_s"))   INT(cfg->parrot.max_s);
     } else if (!strcmp(sec, "announce")) {
         announce_config_t *an = &cfg->announce;
         if (!strcmp(key, "enabled"))      BOOL(an->enabled);
@@ -1156,6 +1163,10 @@ int config_validate(const config_t *cfg, const role_t *role)
         FAIL("config: [audio] capture_pct must be 0..100 (or keep)");
     if (cfg->audio.playback_pct > 100)
         FAIL("config: [audio] playback_pct must be 0..100 (or keep)");
+    if (cfg->audio.line_gain_db < -6 || cfg->audio.line_gain_db > 12)
+        FAIL("config: [audio] line_gain_db must be -6..12 (dB)");
+    if (cfg->parrot.max_s < 1 || cfg->parrot.max_s > 60)
+        FAIL("config: [parrot] max_s must be 1..60");
     if (cfg->audio.normalize_target_db > -3.0f || cfg->audio.normalize_target_db < -40.0f)
         FAIL("config: [audio] normalize_target_db must be -40..-3 (dBFS)");
     if (cfg->tx.normalize_max_gain_db < 0.0f || cfg->tx.normalize_max_gain_db > 40.0f)

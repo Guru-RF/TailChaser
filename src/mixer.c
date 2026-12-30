@@ -181,7 +181,7 @@ static int tlv_playback(snd_ctl_t *ctl, int pct)
 
 /* The routes of the hotspot HAT, and nothing else: radio audio on IN1_L to
  * the left ADC, the left DAC to line-out LOL. */
-static void tlv_routes(snd_ctl_t *ctl)
+static void tlv_routes(snd_ctl_t *ctl, int line_gain_db)
 {
     static const char *const off[] = {
         "IN1_L to Right Mixer Negative Resistor", "IN1_R to Left Mixer Positive Resistor",
@@ -205,9 +205,15 @@ static void tlv_routes(snd_ctl_t *ctl)
     set_named_ctl(ctl, "ADCFGA Left Mute Switch",   0);
     set_named_ctl(ctl, "ADCFGA Right Mute Switch",  1);
     set_named_ctl(ctl, "ADC Level Volume",         24);     /* 0 dB: -12 dB + 0.5 dB a step */
-    /* out: the left DAC on LOL, the line driver at 0 dB */
+    /* out: the left DAC on LOL, then the line driver ([audio] line_gain_db).
+     * The converter cannot give more than 0 dB without clipping a full-scale
+     * sample; more drive for a radio that needs it comes from here. */
+    if (line_gain_db < -6) line_gain_db = -6;
+    if (line_gain_db > 12) line_gain_db = 12;
     set_named_ctl(ctl, "LOL Output Mixer L_DAC Switch", 1);
-    set_named_ctl(ctl, "LO Driver Gain Volume",         6);     /* 0 dB: -6 dB + 1 dB a step */
+    set_named_ctl(ctl, "LO Driver Gain Volume", 6 + line_gain_db);     /* -6 dB + 1 dB a step */
+    if (line_gain_db != 0)
+        log_info("mixer: line-out driver %+d dB ([audio] line_gain_db)", line_gain_db);
 }
 
 static snd_ctl_t *ctl_open(const char *card)
@@ -237,7 +243,8 @@ static int wm_volume(const char *card, const char *name, int pct, int playback)
     return rc;
 }
 
-int mixer_apply_raw_audio(const char *card, mixer_kind_t kind, int playback_pct, int capture_pct)
+int mixer_apply_raw_audio(const char *card, mixer_kind_t kind, int playback_pct, int capture_pct,
+                          int line_gain_db)
 {
     if (kind == MIXER_OTHER)
         return -1;
@@ -245,7 +252,7 @@ int mixer_apply_raw_audio(const char *card, mixer_kind_t kind, int playback_pct,
     if (!ctl)
         return -1;
     if (kind == MIXER_TLV320) {
-        tlv_routes(ctl);
+        tlv_routes(ctl, line_gain_db);
         if (playback_pct >= 0) tlv_playback(ctl, playback_pct);
         if (capture_pct >= 0)  tlv_capture(ctl, capture_pct);
         snd_ctl_close(ctl);

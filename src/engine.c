@@ -112,6 +112,11 @@ struct engine {
     ctcss_t  ctcss;
     deemph_t deemph;
     band_t   rx_band, tx_band;      /* the voice band, for an SA818 with its filters off */
+    /* [parrot]: every over is kept here and played back after it, through the
+     * transmit path of talkgroup audio; nothing goes to the talkgroup */
+    int16_t *parrot_buf;
+    int      parrot_max, parrot_n, parrot_pos;
+    bool     parrot_play;
     bool     noise_on;              /* the signal level comes from the receiver noise */
     bool     sdr_open;              /* a web SDR: the squelch made from its hiss      */
     int      sdr_settle;
@@ -1710,6 +1715,8 @@ static void net_out(engine_t *e, int16_t *pcm)
 
 void engine_on_net_audio(engine_t *e, const uint8_t *opus, int len)
 {
+    if (e->parrot_buf)                  /* a parrot: the talkgroup is not transmitted */
+        return;
     if (len <= 0) {                     /* the talker stopped */
         net_over_end(e);
         return;
@@ -1888,6 +1895,10 @@ static void rx_over_begin(engine_t *e)
     e->local_tg = e->sel_tg;
     e->local_sent = e->local_lost = 0;
     e->over_since = e->t_ms;
+    if (e->parrot_buf) {
+        e->parrot_n = 0;
+        e->parrot_play = false;
+    }
     e->rpt_frames = 0;
     e->rpt_lockout = false;
     e->beep_pending = false;
@@ -1917,6 +1928,12 @@ static void rx_over_end(engine_t *e)
     if (e->uplink)
         nettrx_squelch(e->uplink, false, siglev_now(e));
     e->local_over = false;
+    if (e->parrot_buf && e->parrot_n > 0) {
+        log_info("parrot: %.1f s kept%s — played back now", e->parrot_n * e->frame_ms / 1000.0,
+                 e->parrot_n >= e->parrot_max ? " (the rest of the over did not fit)" : "");
+        e->parrot_pos = 0;
+        e->parrot_play = true;
+    }
     bool adv_hot = false, adv_site_hot = false;
     if (e->role->rx && !e->role->sdr) {
         /* Did this over come in too hot? It clipped, and its speech was loud.
@@ -2007,6 +2024,13 @@ static void rx_over_audio(engine_t *e, const int16_t *pcm, int n, bool tail)
         if (us.connected) e->local_sent++;
         else              e->local_lost++;
         nettrx_audio(e->uplink, buf, n);
+    }
+
+    /* ---- the parrot: kept, to be played back; not to the talkgroup ---- */
+    if (e->parrot_buf) {
+        if (e->parrot_n < e->parrot_max)
+            memcpy(e->parrot_buf + (size_t)e->parrot_n++ * (size_t)e->frame, buf, sizeof(int16_t) * (size_t)n);
+        return;
     }
 
     /* ---- to the talkgroup ---- */
@@ -2869,6 +2893,25 @@ static void report_tick(engine_t *e)
     }
 }
 
+/* [parrot]: one frame of the kept over a frame, as talkgroup audio would come:
+ * levelled, compressed, limited and keyed as that is. */
+static void parrot_tick(engine_t *e)
+{
+    if (e->local_over)
+        return;                         /* somebody talks again: it waits */
+    if (e->parrot_pos >= e->parrot_n) {
+        e->parrot_play = false;
+        net_over_end(e);
+        return;
+    }
+    if (!e->net_active)
+        snprintf(e->talker, sizeof e->talker, "PARROT");
+    int16_t pcm[AUDIO_MAX_FRAME];
+    memcpy(pcm, e->parrot_buf + (size_t)e->parrot_pos++ * (size_t)e->frame, sizeof(int16_t) * (size_t)e->frame);
+    lvl_add(&e->net_lvl, pcm, e->frame);
+    net_frame(e, pcm);
+}
+
 void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
 {
     e->t_ms += (uint64_t)e->frame_ms;
@@ -2960,6 +3003,8 @@ void engine_on_frame(engine_t *e, const audio_frame_t *f, bool hw_cos)
 
     vote_tick(e);
     clock_tick(e);
+    if (e->parrot_play)
+        parrot_tick(e);
     if (e->role->tx)
         tx_tick(e);
     report_tick(e);
@@ -3243,6 +3288,18 @@ engine_t *engine_new(const config_t *cfg, const role_t *role, audio_t *audio, re
     }
 
     e->netq  = malloc(sizeof(int16_t) * (size_t)NETQ_FRAMES * (size_t)e->frame);
+    if (cfg->parrot.enabled && role->rx && role->tx && !role->repeater && !role->sdr) {
+        e->parrot_max = cfg->parrot.max_s * 1000 / e->frame_ms;
+        e->parrot_buf = malloc(sizeof(int16_t) * (size_t)e->parrot_max * (size_t)e->frame);
+        if (!e->parrot_buf) {
+            engine_free(e);
+            return NULL;
+        }
+        log_warn("parrot: on — every over is played back after it (%d s at most), and nothing goes to the "
+                 "talkgroup or comes from it ([parrot] enabled)", cfg->parrot.max_s);
+    } else if (cfg->parrot.enabled) {
+        log_warn("parrot: [parrot] is for a simplex node — not used here");
+    }
     e->rptq  = malloc(sizeof(int16_t) * (size_t)RPTQ_FRAMES * (size_t)e->frame);
     e->codec = opus_chan_new(cfg->audio.sample_rate, OPUS_BITRATE, 5, 1);
     if (!e->netq || !e->rptq || !e->codec) {
@@ -3272,6 +3329,7 @@ void engine_free(engine_t *e)
     subaudio_dec_free(e->sin);
     free(e->clip);
     free(e->netq);
+    free(e->parrot_buf);
     free(e->rptq);
     free(e);
 }

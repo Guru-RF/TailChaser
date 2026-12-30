@@ -440,6 +440,10 @@ playback_pct  = 77         # sound card output level 0..100 — audio to the rad
                            #   The coarse setting of the deviation; the fine one is
                            #   [tx] level_db. Both can be set in the admin portal
                            #   (Levels), with the transmitter on the air.
+#line_gain_db = 0          # TLV320AIC3204 only: the line-out driver after the
+                           #   converter, -6..12 dB. playback_pct ends at 0 dB; a
+                           #   radio that wants more drive gets it here. Measure:
+                           #   the radio's own limiter, not this, is usually the end.
 capture_pct   = 50         # sound card input gain 0..100 — audio from the radio.
                            #   Measured and set in the admin portal (Levels): talk on
                            #   the input for half a minute, and it is written here.

@@ -46,7 +46,7 @@ int main(int argc, char **argv)
            (double)mixer_playback_db(kind, 77), (double)mixer_playback_db(kind, 100));
     if (argc == 4) {
         log_set_level(LOG_DEBUG);
-        return mixer_apply_raw_audio(argv[1], kind, pct_arg(argv[2]), pct_arg(argv[3])) == 0 ? 0 : 1;
+        return mixer_apply_raw_audio(argv[1], kind, pct_arg(argv[2]), pct_arg(argv[3]), 0) == 0 ? 0 : 1;
     }
     return 0;
 }

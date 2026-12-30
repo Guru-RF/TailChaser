@@ -33,10 +33,13 @@ const char  *mixer_kind_name(mixer_kind_t kind);
 
 /* card e.g. "hw:0". playback_pct/capture_pct are 0..100; below zero leaves
  * that level as it is. playback_pct 0 also switches the output off (a
- * receiver never drives its transmit input).
+ * receiver never drives its transmit input). line_gain_db: the TLV320's
+ * line-out driver behind the converter, -6..12 dB ([audio] line_gain_db);
+ * the WM8960 has none.
  * Returns 0 if the card opened (individual controls are best-effort and
  * logged), -1 if the card could not be opened at all or is not one we know. */
-int mixer_apply_raw_audio(const char *card, mixer_kind_t kind, int playback_pct, int capture_pct);
+int mixer_apply_raw_audio(const char *card, mixer_kind_t kind, int playback_pct, int capture_pct,
+                          int line_gain_db);
 
 /* One level at run time (0..100): the admin portal's input level measurement
  * and its output level control. 0 on success, -1 if it could not be set. */

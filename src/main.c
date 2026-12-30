@@ -843,7 +843,7 @@ int tailchaser_main(role_id_t role_id, int argc, char **argv)
                 log_warn("audio: sound card \"%s\" is not a WM8960 or a TLV320AIC3204 — mixer left as it is; set "
                          "its levels with alsamixer (capture_pct / playback_pct = keep)", cardname);
             else
-                mixer_apply_raw_audio(g_lv.card, g_lv.kind, play_pct, cap_pct);
+                mixer_apply_raw_audio(g_lv.card, g_lv.kind, play_pct, cap_pct, cfg->audio.line_gain_db);
         }
 
         /* ---- SA818: one fixed channel ---- */

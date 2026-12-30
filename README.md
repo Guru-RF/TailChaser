@@ -649,6 +649,18 @@ An over that was judged and found right says so too, with its figures
 `status.json` has `advice`: how often, the last time, what and to whom.
 `[advice] enabled = false` turns it off.
 
+### A parrot, for hearing yourself
+
+`[parrot] enabled = true` (simplex nodes, off as it comes) makes the node a
+parrot: every over is kept, up to `max_s` (15 s), and played back on the air
+as soon as it has ended. It goes through the transmit path of talkgroup audio
+— levelled, compressed, limited — so what comes back is what the stations
+around the node hear of the talkgroup. Nothing goes to the talkgroup and
+nothing from it is transmitted while it is on. For setting up the node: talk,
+and listen or measure the deviation of your own voice (a PortaRF, a deviation
+meter). The log says `parrot: 3.0 s kept — played back now`, then
+`net: PARROT on TG ...`. `tests/parrot.py`.
+
 ### What the reflector shows of the station
 
 With the login the node sends its node information, as SvxLink does from
@@ -1046,6 +1058,11 @@ Three signals put something on the air on request, each in a quiet moment:
     when the transmit level would end up beyond −12 or +6 dB. On a WM8960 it
     is the "Headphone" level; on a TLV320AIC3204 100 is 0 dB and every step
     down is 0.5 dB.
+  - **Line-out driver** (`[audio] line_gain_db`, 0; TLV320AIC3204 only), for a
+    radio that needs more drive than `playback_pct` 100 gives: -6 to +12 dB,
+    set at the start. On ON0OST-S (SA818Pro on 2 m, wide, filters off) +2 dB
+    gave 1.4 kHz for a 1 kHz tone at full level and 2.1 kHz peaks on the
+    two-tone, clean; above that the module's own limiter flattens the peaks.
   - A change is on the air at once, without a restart, and it is saved in the
     configuration. *Test transmission* sends the test tones (it transmits:
     the page asks first). The SA818's `volume` and `[tx] limit_db` are as
